@@ -1,0 +1,116 @@
+"""AirPod mic is never opened, and ZZZ mics stay muted off-call.
+
+    python tests/test_mic_policy.py
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from obsauto import mic_policy as mp
+
+results = []
+
+
+def check(name, passed, detail=""):
+    results.append((name, bool(passed), str(detail)))
+
+
+REALTEK = "{realtek}"
+AIRPOD = "{airpods}"
+DEVICES = [
+    {"name": "Default", "value": "default", "enabled": True},
+    {"name": "Headset (Not fake pods 2)", "value": AIRPOD, "enabled": True},
+    {"name": "Microphone Array (Realtek(R) Audio)", "value": REALTEK, "enabled": True},
+]
+
+
+def run():
+    check("airpod name is banned", mp.is_banned_mic_name("Headset (Not fake pods 2)"))
+    check("airpods spelling is banned", mp.is_banned_mic_name("AirPods"))
+    check("realtek is not banned",
+          not mp.is_banned_mic_name("Microphone Array (Realtek(R) Audio)"))
+
+    check("choose skips default and airpods",
+          mp.choose_device(DEVICES) == REALTEK)
+    check("choose returns none when only airpods exist",
+          mp.choose_device([
+              {"name": "Default", "value": "default"},
+              {"name": "AirPods", "value": AIRPOD},
+          ]) is None)
+
+    check("zzz off-call mutes",
+          mp.zzz_mic_muted("zenlesszonezero.exe", "ZZZ", False) is True)
+    check("zzz on-call opens the mic",
+          mp.zzz_mic_muted("ZenlessZoneZero.exe", "ZZZ", True) is False)
+    check("display name ZZZ counts",
+          mp.zzz_mic_muted("", "zzz", False) is True)
+    check("another game is left alone",
+          mp.zzz_mic_muted("helldivers2.exe", "Helldivers 2", False) is None)
+
+    both = [
+        {"name": "Mic/Aux", "device_id": "default", "muted": False},
+        {"name": "mini mic", "device_id": REALTEK, "muted": False},
+    ]
+    lists = {"Mic/Aux": DEVICES, "mini mic": DEVICES}
+    moved = mp.plan(both, lists, "zenlesszonezero.exe", "ZZZ", False,
+                    "Headset (Not fake pods 2)")
+    by_name = {item["name"]: item for item in moved}
+    check("default airpod mic is repointed",
+          by_name["Mic/Aux"].get("device_id") == REALTEK)
+    check("zzz mutes the global mic", by_name["Mic/Aux"].get("muted") is True)
+    check("zzz mutes mini mic off-call", by_name["mini mic"].get("muted") is True)
+
+    opened = mp.plan(
+        [
+            {"name": "Mic/Aux", "device_id": REALTEK, "muted": False},
+            {"name": "mini mic", "device_id": REALTEK, "muted": True},
+        ],
+        lists, "zenlesszonezero.exe", "ZZZ", True, "Headset (Not fake pods 2)")
+    by_open = {item["name"]: item for item in opened}
+    check("call unmutes mini mic only",
+          by_open.get("mini mic", {}).get("muted") is False)
+    check("call mutes the duplicate realtek mic",
+          by_open.get("Mic/Aux", {}).get("muted") is True)
+
+    left = mp.plan(
+        [{"name": "Mic/Aux", "device_id": "default", "muted": False}],
+        {"Mic/Aux": DEVICES},
+        "helldivers2.exe", "Helldivers 2", False,
+        "Microphone Array (Realtek(R) Audio)")
+    check("a good default is not moved on another game", left == [])
+
+    mixed = mp.plan(
+        [{"name": "Mic/Aux", "device_id": "default", "muted": True}],
+        {"Mic/Aux": DEVICES},
+        "helldivers2.exe", "Helldivers 2", False,
+        "Microphone Array (Realtek(R) Audio) | Headset (Not fake pods 2)")
+    check("default is moved when any default role is airpods",
+          mixed and mixed[0].get("device_id") == REALTEK)
+
+    stale = mp.plan(
+        [{"name": "Mic/Aux", "device_id": "{gone}", "muted": True}],
+        {"Mic/Aux": DEVICES},
+        "helldivers2.exe", "Helldivers 2", False, "")
+    check("a missing device id is replaced",
+          stale and stale[0].get("device_id") == REALTEK)
+
+    dup = mp.plan(
+        [
+            {"name": "Mic/Aux", "device_id": REALTEK, "muted": False},
+            {"name": "mini mic", "device_id": REALTEK, "muted": False},
+        ],
+        lists, "helldivers2.exe", "Helldivers 2", False, "")
+    check("duplicate realtek mic is muted off ZZZ",
+          any(item["name"] == "Mic/Aux" and item.get("muted") is True for item in dup))
+    check("mini mic mute is not forced off ZZZ",
+          all(item["name"] != "mini mic" for item in dup))
+
+
+if __name__ == "__main__":
+    run()
+    failed = [item for item in results if not item[1]]
+    for name, passed, detail in results:
+        print(("ok  " if passed else "FAIL") + " " + name + ((" — " + detail) if detail else ""))
+    print("%d/%d" % (len(results) - len(failed), len(results)))
+    raise SystemExit(1 if failed else 0)

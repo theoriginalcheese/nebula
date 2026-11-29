@@ -45,6 +45,7 @@ except ImportError:  # pragma: no cover
 from .obs_client import OBSError, is_not_ready_error
 from .recycle import RecycleError, to_recycle_bin
 from . import discord_detect
+from . import mic_policy
 from . import session_detect
 from .audio_detect import AudioKeepAlive
 
@@ -540,6 +541,7 @@ class Monitor:
         self._obs_not_ready_since = None
         self._last_obs_recovery_at = 0.0
         self._last_start_fail_logged_at = 0.0
+        self._last_mic_fail_log = 0.0
         self._obs_was_running_at_start = False
 
     def log(self, msg):
@@ -1362,6 +1364,30 @@ class Monitor:
         self._was_disconnected = not connected
         self.on_connection_change(bool(connected))
 
+    def _enforce_mic_policy(self, in_discord_call):
+        """Point mics off the AirPods and mute them during ZZZ off-call.
+
+        Read-only towards the recording: device and mute only. A failure
+        here must not stop the poll loop, and it must not be logged on
+        every tick.
+        """
+        target = self._recording_target
+        basename = target[1] if target else ""
+        display = target[2] if target else ""
+        try:
+            notes = mic_policy.enforce(
+                self.obs, basename, display, in_discord_call)
+        except Exception as exc:
+            error = str(exc)
+            now = time.monotonic()
+            if now - self._last_mic_fail_log < 30:
+                return
+            self._last_mic_fail_log = now
+            self.log("[Mic] Policy failed: %s" % error)
+            return
+        for note in notes:
+            self.log("[Mic] %s" % note)
+
     def _log_start_failure(self, message):
         now = time.monotonic()
         if now - self._last_start_fail_logged_at < self.START_FAIL_LOG_INTERVAL_S:
@@ -1445,6 +1471,8 @@ class Monitor:
                 # Active Discord *call* (not merely Discord open). Holds stop
                 # across game switches and suppresses idle pause while true.
                 in_discord_call = discord_detect.discord_voice_active()
+                if obs_ready:
+                    self._enforce_mic_policy(in_discord_call)
                 is_gated = (
                     game_still_running
                     and self._recording_target is not None

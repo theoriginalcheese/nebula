@@ -68,6 +68,7 @@ and `RESOURCE_DIR` (`sys._MEIPASS` when frozen) only for bundled read-only asset
 | `obsauto/teracopy.py` | `find_exe()`, `copy_into()` | TeraCopy CLI helper for bulk NAS transfer (soft optional); Nebula still SHA-256 verifies both ends afterwards |
 | `obsauto/audio_detect.py` | `AudioKeepAlive` | Detect whether a watched app (e.g. Discord) is producing audio |
 | `obsauto/discord_detect.py` | `discord_voice_active()` | Detect an *active* Discord voice/video call (not merely Discord.exe open) - holds a recording across game switches |
+| `obsauto/mic_policy.py` | `enforce`, `choose_device`, `zzz_mic_muted` | Never open the AirPod mic; mute mics during ZZZ unless a Discord call is live |
 | `obsauto/moonlight.py` | `start_stream()`, `wait_until_streaming()`, `end_session()` | Launch/control Moonlight via its CLI (soft optional): stream windows, chrome guard, hide/reveal, end session |
 | `obsauto/session_detect.py` | `moonlight_session_active()` | Detect a live Moonlight streaming session |
 | `obsauto/atomic_json.py` | `write_json_atomic()`, `read_json()` | Crash-safe JSON state: temp + fsync + `os.replace`; corrupt files are quarantined as `.corrupt` and logged, never silently read as empty (used by the offload queue/state and `games.json`) |
