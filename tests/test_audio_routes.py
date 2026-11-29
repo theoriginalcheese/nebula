@@ -80,16 +80,44 @@ def run():
     check("already-correct game is left alone",
           ar.plan([{**game, "tracks": ar.track_map((1,))}], False) == [])
 
+    chrome = {
+        "name": "Chrome", "kind": "wasapi_process_output_capture",
+        "window": "YouTube:Chrome_WidgetWin_1:chrome.exe", "muted": False,
+        "tracks": ar.track_map(range(1, 7)),
+    }
+    chrome_action = ar.plan([chrome], False)[0]
+    check("chrome is on the music track and not muted",
+          tracks_on(chrome_action) == {4} and "muted" not in chrome_action)
+    notion = {
+        "name": "Edge Case", "kind": "wasapi_process_output_capture",
+        "window": "Edge Case:Chrome_WidgetWin_1:Notion.exe", "muted": False,
+        "tracks": ar.track_map((4,)),
+    }
+    check("a name containing edge is not treated as the browser",
+          ar.classify(notion) == "music")
+    check("a silent video source is not an audio route",
+          ar.classify({
+              "name": "Brave window", "kind": "window_capture",
+              "window": window, "capture_audio": None,
+          }) is None)
+    check("a game capture with audio off is left alone",
+          ar.classify({**game, "capture_audio": False}) is None)
+    check("only an active mixer session counts as playing",
+          ar.session_is_playing(1) and not ar.session_is_playing(0))
+
     added = ar.captures_to_add(
         [discord, game],
-        [("brave.exe", "Home - Roblox - Brave", "Chrome_WidgetWin_1")],
+        ["brave.exe", "zenlesszonezero.exe", "spotify.exe"],
+        game_exes={"zenlesszonezero.exe"},
     )
     names = {item["name"] for item in added}
-    check("brave and spotify are added when missing", names == {"Brave", "Spotify"})
-    brave_add = next(item for item in added if item["name"] == "Brave")
-    check("brave uses the live window title", brave_add["title"] == "Home - Roblox - Brave")
+    check("a playing browser and spotify are added", names == {"Brave", "Spotify"})
+    check("the game session is not given a second capture",
+          all(item["exe"] != "zenlesszonezero.exe" for item in added))
     check("an existing discord capture is not duplicated",
           all(item["exe"] != "discord.exe" for item in added))
+    check("a silent app is not added",
+          ar.captures_to_add([discord, game], []) == [])
 
     ar._reset_for_tests()
     check("first look at a one-track recording keeps the mix",
@@ -100,6 +128,9 @@ def run():
           ar._note_recording(False, 15) is False)
     check("the next file, started with four tracks, is exclusive",
           ar._note_recording(True, 15) is False)
+    ar._note_recording(False, 1)
+    check("the next one-track file keeps the mic and discord on track 1",
+          ar._note_recording(True, 1) is True)
 
     folder = tempfile.mkdtemp()
     ar._latch_file = os.path.join(folder, "audio_route_latch.json")
