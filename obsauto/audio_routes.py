@@ -1,0 +1,417 @@
+"""Put each app on its own OBS audio track.
+
+Track 1 is the game. Track 2 is the microphone. Track 3 is Discord.
+Track 4 is music and the browser, which is the one to drop in an edit.
+Brave stays muted so a tab cannot leak in. Desktop Audio is muted and
+taken off every track, because it is the whole system mix and would
+copy the game onto the other tracks.
+
+The open recording is left running. A file OBS started with only track 1
+still receives the mic and Discord on that track, so the rest of the
+file does not lose them. The next file is the split one.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+
+TRACK_COUNT = 6
+GAME_TRACK = 1
+MIC_TRACK = 2
+DISCORD_TRACK = 3
+MUSIC_TRACK = 4
+# Bits 0-3: tracks 1 to 4. OBS stores this in RecTracks.
+REC_TRACKS = "15"
+
+OWN_TRACK = {
+    "game": GAME_TRACK,
+    "mic": MIC_TRACK,
+    "discord": DISCORD_TRACK,
+    "music": MUSIC_TRACK,
+    "browser": MUSIC_TRACK,
+}
+
+BROWSERS = ("brave.exe", "chrome.exe", "msedge.exe", "firefox.exe", "opera.exe")
+MUSIC_EXES = ("spotify.exe",)
+BROWSER_WORDS = ("brave", "chrome", "firefox", "edge", "opera")
+
+# These exist even when the app is closed, so the next launch lands
+# on the right track without anyone touching the mixer.
+ALWAYS = (
+    ("Brave", "brave.exe", "Chrome_WidgetWin_1"),
+    ("Spotify", "spotify.exe", "Chrome_WidgetWin_1"),
+)
+# Created only while that process actually has a window.
+WHEN_RUNNING = (
+    ("discord", "discord.exe", "Chrome_WidgetWin_1"),
+    ("Chrome", "chrome.exe", "Chrome_WidgetWin_1"),
+    ("Edge", "msedge.exe", "Chrome_WidgetWin_1"),
+    ("Firefox", "firefox.exe", "MozillaWindowClass"),
+)
+
+# Match the executable, so a changing window title does not drop the capture.
+MATCH_EXE = 2
+
+_open_file_is_single_track = None
+# None reads APP_DIR. "" turns persistence off (tests).
+_latch_file = None
+
+
+def _reset_for_tests():
+    global _open_file_is_single_track, _latch_file
+    _open_file_is_single_track = None
+    _latch_file = ""
+
+
+def _latch_path():
+    if _latch_file == "":
+        return ""
+    if _latch_file:
+        return _latch_file
+    from .paths import APP_DIR
+    return os.path.join(APP_DIR, "audio_route_latch.json")
+
+
+def _read_saved_latch():
+    path = _latch_path()
+    if not path or not os.path.isfile(path):
+        return None
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    if isinstance(data, dict) and "single_track" in data:
+        return bool(data["single_track"])
+    return None
+
+
+def _write_saved_latch(value):
+    path = _latch_path()
+    if not path:
+        return
+    try:
+        folder = os.path.dirname(path)
+        if folder:
+            os.makedirs(folder, exist_ok=True)
+        temporary = path + ".tmp"
+        with open(temporary, "w", encoding="utf-8") as handle:
+            json.dump({"single_track": bool(value)}, handle)
+        os.replace(temporary, path)
+    except OSError:
+        return
+
+
+def exe_of(window):
+    """The executable from an OBS ``Title:Class:Exe`` window id."""
+    if not window:
+        return ""
+    parts = []
+    buf = []
+    i = 0
+    while i < len(window):
+        if window.startswith("#3A", i):
+            buf.append(":")
+            i += 3
+        elif window.startswith("#23", i):
+            buf.append("#")
+            i += 3
+        elif window[i] == ":":
+            parts.append("".join(buf))
+            buf = []
+            i += 1
+        else:
+            buf.append(window[i])
+            i += 1
+    parts.append("".join(buf))
+    if len(parts) >= 3:
+        return parts[-1]
+    return ""
+
+
+def classify(item):
+    """``game``, ``mic``, ``discord``, ``music``, ``browser``, ``desktop``, or None."""
+    kind = item.get("kind") or ""
+    name = (item.get("name") or "").casefold()
+    exe = exe_of(item.get("window") or "").casefold()
+    if "wasapi_output_capture" in kind or name == "desktop audio":
+        return "desktop"
+    if "wasapi_input_capture" in kind:
+        return "mic"
+    if "game_capture" in kind:
+        if item.get("capture_audio") is False:
+            return None
+        return "game"
+    if "wasapi_process_output_capture" not in kind and not exe:
+        return None
+    if exe in BROWSERS or any(word in name for word in BROWSER_WORDS):
+        return "browser"
+    if exe in MUSIC_EXES or "spotify" in name:
+        return "music"
+    if exe == "discord.exe" or name == "discord":
+        return "discord"
+    return None
+
+
+def track_map(numbers):
+    chosen = set(numbers)
+    return {str(index): index in chosen for index in range(1, TRACK_COUNT + 1)}
+
+
+def _wanted_tracks(category, keep_on_mix):
+    if category == "desktop":
+        return track_map(())
+    track = OWN_TRACK.get(category)
+    if track is None:
+        return None
+    numbers = {track}
+    # This file can only store track 1. Keep the mic and Discord there
+    # until it ends, and nowhere else.
+    if keep_on_mix and category in ("mic", "discord"):
+        numbers.add(GAME_TRACK)
+    return track_map(numbers)
+
+
+def _same_tracks(current, wanted):
+    if not isinstance(current, dict):
+        return False
+    for index in range(1, TRACK_COUNT + 1):
+        key = str(index)
+        if bool(current.get(key)) != bool(wanted.get(key)):
+            return False
+    return True
+
+
+def plan(inputs, keep_on_mix=False):
+    """Changes for sources that already exist. Mute is only set when this
+    module owns it: browsers and Desktop Audio stay muted, music stays open.
+    Microphone mute belongs to ``mic_policy``.
+    """
+    actions = []
+    for item in inputs or []:
+        category = classify(item)
+        if category is None:
+            continue
+        action = {"name": item.get("name") or "", "category": category}
+        wanted = _wanted_tracks(category, keep_on_mix)
+        if wanted is not None and not _same_tracks(item.get("tracks"), wanted):
+            action["tracks"] = wanted
+        muted = item.get("muted")
+        if category in ("browser", "desktop") and muted is not True:
+            action["muted"] = True
+        elif category == "music" and muted is True:
+            action["muted"] = False
+        if len(action) > 2:
+            actions.append(action)
+    return actions
+
+
+def captures_to_add(inputs, windows):
+    """Application captures that should exist and do not yet."""
+    have_exe = set()
+    have_name = set()
+    for item in inputs or []:
+        exe = exe_of(item.get("window") or "").casefold()
+        if exe:
+            have_exe.add(exe)
+        have_name.add((item.get("name") or "").casefold())
+    found = []
+    specs = list(ALWAYS)
+    running = {(proc or "").casefold() for proc, _title, _cls in windows or []}
+    for spec in WHEN_RUNNING:
+        if spec[1] in running:
+            specs.append(spec)
+    for name, exe, fallback_cls in specs:
+        if exe in have_exe or name.casefold() in have_name:
+            continue
+        match = next(
+            (row for row in windows or [] if (row[0] or "").casefold() == exe),
+            None,
+        )
+        if match:
+            title, cls = match[1] or name, match[2] or fallback_cls
+        else:
+            title, cls = name, fallback_cls
+        found.append({"name": name, "exe": exe, "title": title, "cls": cls})
+        have_exe.add(exe)
+        have_name.add(name.casefold())
+    return found
+
+
+def _note_recording(active, mask):
+    """True when the file already open can only store track 1.
+
+    The profile is widened while that file is still open, so a later
+    process cannot tell from RecTracks alone. The latch file remembers.
+    """
+    global _open_file_is_single_track
+    if _open_file_is_single_track is None:
+        saved = _read_saved_latch() if active else None
+        if saved is not None:
+            _open_file_is_single_track = saved
+        elif not active:
+            _open_file_is_single_track = False
+        else:
+            try:
+                value = int(mask)
+            except (TypeError, ValueError):
+                value = 1
+            _open_file_is_single_track = value & 14 == 0
+    elif not active:
+        _open_file_is_single_track = False
+    _write_saved_latch(bool(_open_file_is_single_track) if active else False)
+    return bool(_open_file_is_single_track)
+
+
+def _live_windows():
+    try:
+        from .monitor import list_visible_windows
+    except Exception:
+        return []
+    rows = []
+    for row in list_visible_windows() or []:
+        # (pid, exe_path, proc_name, title, class_name)
+        if len(row) < 5:
+            continue
+        rows.append((row[2], row[3], row[4]))
+    return rows
+
+
+def _read_inputs(obs):
+    found = []
+    for item in obs.get_input_list() or []:
+        name = item.get("inputName") or ""
+        if not name:
+            continue
+        try:
+            settings = (obs.call("GetInputSettings", {"inputName": name}) or {})
+            settings = settings.get("inputSettings") or {}
+        except Exception:
+            settings = {}
+        try:
+            mute = obs.call("GetInputMute", {"inputName": name}) or {}
+            muted = bool(mute.get("inputMuted"))
+        except Exception:
+            muted = None
+        try:
+            tracks = obs.call("GetInputAudioTracks", {"inputName": name}) or {}
+            tracks = tracks.get("inputAudioTracks")
+        except Exception:
+            tracks = None
+        if tracks is None and muted is None:
+            continue
+        found.append({
+            "name": name,
+            "kind": item.get("inputKind") or "",
+            "window": settings.get("window") or "",
+            "capture_audio": settings.get("capture_audio", True),
+            "muted": muted,
+            "tracks": tracks,
+        })
+    return found
+
+
+def _added_category(exe):
+    exe = (exe or "").casefold()
+    if exe in BROWSERS:
+        return "browser"
+    if exe in MUSIC_EXES:
+        return "music"
+    if exe == "discord.exe":
+        return "discord"
+    return exe
+
+
+def _track_label(category):
+    return {
+        "game": "track 1 (game)",
+        "mic": "track 2 (microphone)",
+        "discord": "track 3 (discord)",
+        "music": "track 4 (music)",
+        "browser": "track 4 (music), muted",
+        "desktop": "no track",
+    }.get(category, category)
+
+
+def enforce(obs, windows=None):
+    """Create missing captures and apply `plan`. Does not stop the recording."""
+    status = obs.get_record_status() or {}
+    mask = _recorded_mask(obs)
+    keep_on_mix = _note_recording(bool(status.get("outputActive")), mask)
+    notes = []
+    if int(mask) & 15 != 15:
+        _enable_four_tracks(obs)
+        notes.append("Next recording writes game, mic, Discord and music as four tracks.")
+
+    if windows is None:
+        windows = _live_windows()
+    scene = _program_scene(obs)
+    inputs = _read_inputs(obs)
+    for spec in captures_to_add(inputs, windows):
+        if not scene:
+            break
+        from .monitor import encode_obs_window_id
+        window = encode_obs_window_id(spec["title"], spec["cls"], spec["exe"])
+        obs.create_input(scene, spec["name"], "wasapi_process_output_capture", {
+            "window": window,
+            "priority": MATCH_EXE,
+        })
+        notes.append("Added %s — %s." % (spec["name"], _track_label(_added_category(spec["exe"]))))
+    if notes and any(note.startswith("Added ") for note in notes):
+        inputs = _read_inputs(obs)
+
+    for action in plan(inputs, keep_on_mix):
+        name = action["name"]
+        if action.get("tracks") is not None:
+            obs.call("SetInputAudioTracks", {
+                "inputName": name,
+                "inputAudioTracks": action["tracks"],
+            })
+            notes.append("Pointed %s at %s." % (name, _track_label(action["category"])))
+        if "muted" in action:
+            obs.call("SetInputMute", {
+                "inputName": name,
+                "inputMuted": bool(action["muted"]),
+            })
+            if action["muted"] and action["category"] == "browser":
+                notes.append("Muted %s — browser stays off the recording." % name)
+            elif action["muted"]:
+                notes.append("Muted %s — it was mixing every app together." % name)
+            else:
+                notes.append("Opened %s on the music track." % name)
+    return notes
+
+
+def _program_scene(obs):
+    try:
+        got = obs.call("GetCurrentProgramScene") or {}
+    except Exception:
+        return ""
+    return got.get("sceneName") or got.get("currentProgramSceneName") or ""
+
+
+def _recorded_mask(obs):
+    try:
+        got = obs.call("GetProfileParameter", {
+            "parameterCategory": "SimpleOutput",
+            "parameterName": "RecTracks",
+        }) or {}
+    except Exception:
+        return 1
+    raw = got.get("parameterValue")
+    if raw in (None, ""):
+        raw = got.get("defaultParameterValue") or "1"
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return 1
+
+
+def _enable_four_tracks(obs):
+    for category in ("SimpleOutput", "AdvOut"):
+        obs.call("SetProfileParameter", {
+            "parameterCategory": category,
+            "parameterName": "RecTracks",
+            "parameterValue": REC_TRACKS,
+        })

@@ -45,6 +45,7 @@ except ImportError:  # pragma: no cover
 from .obs_client import OBSError, is_not_ready_error
 from .recycle import RecycleError, to_recycle_bin
 from . import discord_detect
+from . import audio_routes
 from . import mic_policy
 from . import session_detect
 from .audio_detect import AudioKeepAlive
@@ -542,6 +543,7 @@ class Monitor:
         self._last_obs_recovery_at = 0.0
         self._last_start_fail_logged_at = 0.0
         self._last_mic_fail_log = 0.0
+        self._last_audio_fail_log = 0.0
         self._obs_was_running_at_start = False
 
     def log(self, msg):
@@ -1389,6 +1391,25 @@ class Monitor:
         for note in notes:
             self.log("[Mic] %s" % note)
 
+    def _enforce_audio_routes(self):
+        """Split game, mic, Discord and music onto their own tracks.
+
+        Does not start or stop the recording. A failure is logged at most
+        twice a minute so a missing source cannot stall the poll loop.
+        """
+        try:
+            notes = audio_routes.enforce(self.obs)
+        except Exception as exc:
+            error = str(exc)
+            now = time.monotonic()
+            if now - self._last_audio_fail_log < 30:
+                return
+            self._last_audio_fail_log = now
+            self.log("[Audio] Routes failed: %s" % error)
+            return
+        for note in notes:
+            self.log("[Audio] %s" % note)
+
     def _log_start_failure(self, message):
         now = time.monotonic()
         if now - self._last_start_fail_logged_at < self.START_FAIL_LOG_INTERVAL_S:
@@ -1475,6 +1496,7 @@ class Monitor:
                 in_discord_call = call_state == "yes"
                 if obs_ready:
                     self._enforce_mic_policy(call_state)
+                    self._enforce_audio_routes()
                 is_gated = (
                     game_still_running
                     and self._recording_target is not None

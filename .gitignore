@@ -74,6 +74,7 @@ mobile/.expo-sdk54-test/
 # Offloader queue + worker checkpoint — per-machine, regenerated / retried locally.
 # Never upload the queue: Save this machine would otherwise ship it between PCs.
 offload_queue.json
+audio_route_latch.json
 offload_state.json
 
 # On-demand Clips catalog — per-machine index + re-evictable cache/posters.
