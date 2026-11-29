@@ -84,7 +84,7 @@ _VOICE_TITLE_HINTS = (
 # Walking Discord's Electron tree every poll is expensive (~100ms+). Cache.
 _CACHE_TTL_S = 2.0
 _cache_until = 0.0
-_cache_value = False
+_cache_state = "unknown"
 
 # Depth/breadth caps so a hung a11y tree can't stall the monitor loop.
 _MAX_DEPTH = 18
@@ -145,11 +145,16 @@ def _name_says_call(name):
     return any(h in low for h in _VOICE_NAME_HINTS)
 
 
-def _uia_discord_in_call(hwnds):
-    """Walk Discord HWND a11y trees for voice-call chrome. False on any failure."""
+def _uia_call_state(hwnds):
+    """"yes", "no", or "unknown".
+
+    "no" only when every visible window was walked to the end without a
+    call label. A missing UI Automation library, a failed window, or the
+    node cap is "unknown" — not proof the call is absent.
+    """
     ct = _comtypes_mod()
     if ct is None or not hwnds:
-        return False
+        return "unknown"
     try:
         ct.CoInitialize()
     except Exception:
@@ -162,82 +167,118 @@ def _uia_discord_in_call(hwnds):
         )
         walker = uia.ControlViewWalker
     except Exception:
-        return False
+        return "unknown"
 
     nodes = 0
 
     def walk(element, depth):
         nonlocal nodes
         if depth > _MAX_DEPTH or nodes >= _MAX_NODES:
-            return False
+            return "unknown"
         nodes += 1
         try:
             name = element.CurrentName or ""
         except Exception:
             name = ""
         if _name_says_call(name):
-            return True
+            return "yes"
         try:
             child = walker.GetFirstChildElement(element)
         except Exception:
-            return False
+            return "unknown"
         while child is not None:
-            if walk(child, depth + 1):
-                return True
+            found = walk(child, depth + 1)
+            if found != "no":
+                return found
             if nodes >= _MAX_NODES:
-                return False
+                return "unknown"
             try:
                 child = walker.GetNextSiblingElement(child)
             except Exception:
-                break
-        return False
+                return "unknown"
+        return "no"
 
+    saw_clean = False
+    saw_unknown = False
     for hwnd, _title in hwnds:
         try:
             el = uia.ElementFromHandle(hwnd)
         except Exception:
+            saw_unknown = True
             continue
         if el is None:
+            saw_unknown = True
             continue
         try:
-            if walk(el, 0):
-                return True
+            found = walk(el, 0)
         except Exception:
+            saw_unknown = True
             continue
-    return False
+        if found == "yes":
+            return "yes"
+        if found == "unknown":
+            saw_unknown = True
+        else:
+            saw_clean = True
+    if saw_unknown or not saw_clean:
+        return "unknown"
+    return "no"
+
+
+def _probe_call_state():
+    """"yes", "no", or "unknown". Never guesses a call from Discord merely being open."""
+    if _psutil_mod() is None:
+        return "unknown"
+    try:
+        pids = _discord_pids()
+    except Exception:
+        return "unknown"
+    if not pids:
+        return "no"
+    try:
+        hwnds = _discord_hwnds(pids)
+    except Exception:
+        return "unknown"
+    if any(_title_says_call(title) for _hwnd, title in hwnds):
+        return "yes"
+    return _uia_call_state(hwnds)
+
+
+def discord_call_state(force=False):
+    """"yes" when a call is showing, "no" when Discord is absent or a full
+    look found nothing, "unknown" when the probe could not finish.
+
+    Mute decisions must use this. ``discord_voice_active`` collapses
+    "unknown" and "no" into False, which is right for "don't hold the
+    recording" and wrong for "mute the mic".
+    """
+    global _cache_until, _cache_state
+    now = time.time()
+    if not force and now < _cache_until:
+        return _cache_state
+    try:
+        state = _probe_call_state()
+    except Exception:
+        state = "unknown"
+    if state not in ("yes", "no", "unknown"):
+        state = "unknown"
+    _cache_state = state
+    _cache_until = now + _CACHE_TTL_S
+    return state
 
 
 def discord_voice_active(force=False):
     """True only when Discord shows an active voice/video call.
 
-    Returns False when unknown / Discord absent / probe failed. Callers must
-    not treat False as "definitely not in a call" for destructive actions —
-    only as "do not enable the hold-across-switch behaviour".
+    False covers both "not in a call" and "could not tell". Callers must
+    not treat False as "definitely not in a call" for a destructive action.
+    Use ``discord_call_state`` when the difference matters.
     """
-    global _cache_until, _cache_value
-    now = time.time()
-    if not force and now < _cache_until:
-        return _cache_value
-
-    value = False
-    try:
-        pids = _discord_pids()
-        if pids:
-            hwnds = _discord_hwnds(pids)
-            if any(_title_says_call(t) for _, t in hwnds):
-                value = True
-            elif _uia_discord_in_call(hwnds):
-                value = True
-    except Exception:
-        value = False
-
-    _cache_value = value
-    _cache_until = now + _CACHE_TTL_S
-    return value
+    return discord_call_state(force) == "yes"
 
 
 def _reset_cache_for_tests():
     """Test helper — clear the TTL cache between cases."""
-    global _cache_until, _cache_value
+    global _cache_until, _cache_state
     _cache_until = 0.0
-    _cache_value = False
+    _cache_state = "unknown"

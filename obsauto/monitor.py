@@ -1364,19 +1364,20 @@ class Monitor:
         self._was_disconnected = not connected
         self.on_connection_change(bool(connected))
 
-    def _enforce_mic_policy(self, in_discord_call):
+    def _enforce_mic_policy(self, call_state):
         """Point mics off the AirPods and mute them during ZZZ off-call.
 
         Read-only towards the recording: device and mute only. A failure
         here must not stop the poll loop, and it must not be logged on
-        every tick.
+        every tick. ``call_state`` is yes / no / unknown; unknown does
+        not move the mute.
         """
         target = self._recording_target
         basename = target[1] if target else ""
         display = target[2] if target else ""
         try:
             notes = mic_policy.enforce(
-                self.obs, basename, display, in_discord_call)
+                self.obs, basename, display, call_state)
         except Exception as exc:
             error = str(exc)
             now = time.monotonic()
@@ -1470,9 +1471,10 @@ class Monitor:
                 game_still_running = self._current_target_still_running()
                 # Active Discord *call* (not merely Discord open). Holds stop
                 # across game switches and suppresses idle pause while true.
-                in_discord_call = discord_detect.discord_voice_active()
+                call_state = discord_detect.discord_call_state()
+                in_discord_call = call_state == "yes"
                 if obs_ready:
-                    self._enforce_mic_policy(in_discord_call)
+                    self._enforce_mic_policy(call_state)
                 is_gated = (
                     game_still_running
                     and self._recording_target is not None

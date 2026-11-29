@@ -106,6 +106,50 @@ def run():
     check("mini mic mute is not forced off ZZZ",
           all(item["name"] != "mini mic" for item in dup))
 
+    FIFINE = "{fifine}"
+    both_mics = DEVICES + [
+        {"name": "Microphone (FIFINE K688)", "value": FIFINE, "enabled": True},
+    ]
+    check("a named mic beats realtek",
+          mp.choose_device(both_mics) == FIFINE)
+
+    anchored = mp.plan(
+        [
+            {"name": "Mic/Aux", "device_id": "default", "muted": False},
+            {"name": "mini mic", "device_id": REALTEK, "muted": False},
+        ],
+        {"Mic/Aux": both_mics, "mini mic": both_mics},
+        "zenlesszonezero.exe", "ZZZ", "no",
+        "Headset (Not fake pods 2)")
+    aux = next(item for item in anchored if item["name"] == "Mic/Aux")
+    check("banned mic follows mini mic, not a different microphone",
+          aux.get("device_id") == REALTEK)
+
+    hold = {}
+    unsure = mp.plan(
+        [
+            {"name": "mini mic", "device_id": REALTEK, "muted": False},
+        ],
+        {"mini mic": DEVICES},
+        "zenlesszonezero.exe", "ZZZ", "unknown", "", hold)
+    check("unknown call does not mute",
+          all("muted" not in item for item in unsure))
+    check("unknown call still remembers the fader",
+          hold.get("saved", {}).get("mini mic") is False)
+
+    muted_now = [
+        {"name": "Mic/Aux", "device_id": REALTEK, "muted": True},
+        {"name": "mini mic", "device_id": REALTEK, "muted": True},
+    ]
+    restored = mp.plan(
+        muted_now, lists, "helldivers2.exe", "Helldivers 2", "no", "", hold)
+    by_restore = {item["name"]: item for item in restored}
+    check("leaving ZZZ restores mini mic",
+          by_restore.get("mini mic", {}).get("muted") is False)
+    check("leaving ZZZ clears the remembered faders", "saved" not in hold)
+    check("leaving ZZZ does not open the duplicate",
+          by_restore.get("Mic/Aux", {}).get("muted") is not False)
+
 
 if __name__ == "__main__":
     run()

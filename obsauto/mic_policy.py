@@ -7,9 +7,11 @@ Two rules, applied by the monitor without touching the recording:
   profile and the audio quality collapses. Muting is not enough — a
   muted source still holds the device — so the source is pointed at
   another mic instead.
-* While ZZZ is the locked game, every mic stays muted unless Discord
-  has an active call. One source carries that call. A second source on
-  the same device stays muted so the voice is not doubled.
+* While ZZZ is the locked game, every mic stays muted only when the
+  Discord check is sure there is no call. An unfinished check does not
+  move the fader. One source carries a confirmed call. A second source
+  on the same device stays muted so the voice is not doubled. Leaving
+  ZZZ puts each fader back to what it was before ZZZ took over.
 """
 
 from __future__ import annotations
@@ -51,26 +53,52 @@ def choose_device(devices):
 
 
 def _rank(name):
-    text = (name or "").casefold()
-    if "microphone array" in text and "realtek" in text:
-        return 0
-    if "realtek" in text:
-        return 1
-    if "microphone" in text:
-        return 2
-    return 3
+    """Lower is better. A named microphone beats the laptop's Realtek array.
 
-
-def zzz_mic_muted(basename, display_name, in_discord_call):
-    """True when ZZZ mics must be muted, False when a call opens them.
-
-    None for every other game — the fader is left as it is.
+    Realtek is the fallback for this laptop, where it is the only mic that
+    is not the AirPods. On the desktop the FIFINE should win when both
+    are plugged in.
     """
+    text = (name or "").casefold()
+    if "realtek" in text:
+        return 2
+    if "microphone" in text:
+        return 0
+    return 1
+
+
+def in_zzz(basename, display_name):
     base = (basename or "").casefold()
     shown = (display_name or "").casefold()
-    if base != "zenlesszonezero.exe" and shown != "zzz":
+    return base == "zenlesszonezero.exe" or shown == "zzz"
+
+
+def normalise_call_state(call_state):
+    """"yes", "no", or "unknown". A bool is accepted from older callers."""
+    if call_state is True:
+        return "yes"
+    if call_state is False:
+        return "no"
+    text = (call_state or "").casefold()
+    if text in ("yes", "no", "unknown"):
+        return text
+    return "unknown"
+
+
+def zzz_mic_muted(basename, display_name, call_state):
+    """True when ZZZ mics must be muted, False when a known call opens them.
+
+    None when this is not ZZZ, or when the call check could not finish.
+    An unknown check must not be treated as "no call".
+    """
+    if not in_zzz(basename, display_name):
         return None
-    return not bool(in_discord_call)
+    state = normalise_call_state(call_state)
+    if state == "yes":
+        return False
+    if state == "no":
+        return True
+    return None
 
 
 def _device_name(devices, value):
@@ -93,30 +121,64 @@ def _current_is_banned(device_id, devices, default_name):
     return is_banned_mic_name(match.get("name"))
 
 
-def plan(mics, devices_by_input, basename, display_name, in_discord_call,
-         default_name=""):
+def plan(mics, devices_by_input, basename, display_name, call_state,
+         default_name="", hold=None):
     """Changes to apply. Each item is name, optional device_id, optional muted.
 
     ``mics`` entries are ``{name, device_id, muted}``. Device lists are
-    ``{name, value, enabled}``.
+    ``{name, value, enabled}``. ``hold`` remembers the mute each source had
+    when ZZZ took over, so leaving ZZZ puts those faders back. Pass the
+    same dict on every call. Unknown call state does not move a fader.
     """
-    forced = zzz_mic_muted(basename, display_name, in_discord_call)
-    resolved = []
+    if hold is None:
+        hold = {}
+    playing = in_zzz(basename, display_name)
+    forced = zzz_mic_muted(basename, display_name, call_state)
+    draft = []
     for mic in mics or []:
         name = mic.get("name") or ""
         devices = devices_by_input.get(name) or []
         current = mic.get("device_id") or ""
-        target = current
-        if _current_is_banned(current, devices, default_name):
-            chosen = choose_device(devices)
-            if chosen:
-                target = chosen
-        resolved.append({
+        draft.append({
             "name": name,
             "muted": bool(mic.get("muted")),
             "current": current,
+            "banned": _current_is_banned(current, devices, default_name),
+            "devices": devices,
+        })
+
+    anchor = ""
+    for mic in draft:
+        if mic["name"].casefold() == "mini mic" and not mic["banned"] and mic["current"]:
+            anchor = mic["current"]
+            break
+    if not anchor:
+        for mic in draft:
+            if not mic["banned"] and mic["current"]:
+                anchor = mic["current"]
+                break
+
+    resolved = []
+    for mic in draft:
+        target = mic["current"]
+        if mic["banned"]:
+            if anchor:
+                target = anchor
+            else:
+                chosen = choose_device(mic["devices"])
+                if chosen:
+                    target = chosen
+        resolved.append({
+            "name": mic["name"],
+            "muted": mic["muted"],
+            "current": mic["current"],
             "target": target,
         })
+
+    if playing and "saved" not in hold:
+        hold["saved"] = {mic["name"]: mic["muted"] for mic in resolved}
+    saved = hold.get("saved") if playing else hold.pop("saved", None)
+    leaving = not playing and saved is not None
 
     live_name = ""
     for mic in resolved:
@@ -131,15 +193,18 @@ def plan(mics, devices_by_input, basename, display_name, in_discord_call,
     for mic in resolved:
         desired = None
         reason = ""
+        shares = (live and mic["name"] != live["name"]
+                  and mic["target"] and mic["target"] == live["target"])
         if forced is True:
             desired = True
             reason = "zzz"
         elif forced is False:
-            shares = (live and mic["name"] != live["name"]
-                      and mic["target"] and mic["target"] == live["target"])
             desired = True if shares else False
             reason = "duplicate" if shares else "call"
-        elif live and mic["name"] != live["name"] and mic["target"] and mic["target"] == live["target"]:
+        elif leaving:
+            desired = True if shares else bool(saved.get(mic["name"], mic["muted"]))
+            reason = "duplicate" if shares else "restore"
+        elif shares:
             desired = True
             reason = "duplicate"
 
@@ -154,6 +219,8 @@ def plan(mics, devices_by_input, basename, display_name, in_discord_call,
         if len(action) > 1:
             actions.append(action)
     return actions
+
+_hold = {}
 
 
 _default_name = ""
@@ -228,10 +295,11 @@ def _normalise_devices(items):
     return out
 
 
-def enforce(obs, game_basename, game_name, in_discord_call,
+def enforce(obs, game_basename, game_name, call_state,
             default_capture_name=_UNSET):
     """Read the mic sources and apply `plan`. Returns log lines for changes.
 
+    ``call_state`` is "yes", "no", or "unknown" (a bool is accepted).
     Does not start, stop, or pause the recording.
     """
     if default_capture_name is _UNSET:
@@ -255,7 +323,7 @@ def enforce(obs, game_basename, game_name, in_discord_call,
         })
     actions = plan(
         mics, devices_by_input, game_basename, game_name,
-        in_discord_call, default_capture_name or "",
+        call_state, default_capture_name or "", _hold,
     )
     notes = []
     for action in actions:
@@ -280,6 +348,8 @@ def enforce(obs, game_basename, game_name, in_discord_call,
                 notes.append("Muted %s — ZZZ, no Discord call." % name)
             elif action["muted"]:
                 notes.append("Muted %s — same mic, not doubled." % name)
+            elif reason == "restore":
+                notes.append("Restored %s — left ZZZ." % name)
             else:
                 notes.append("Unmuted %s — Discord call." % name)
     return notes

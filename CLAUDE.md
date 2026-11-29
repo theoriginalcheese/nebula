@@ -67,7 +67,7 @@ and `RESOURCE_DIR` (`sys._MEIPASS` when frozen) only for bundled read-only asset
 | `tools/install_nebula_on_game_task.ps1` | - | Registers the user-logon task that runs the watcher (needs a desktop session); not run by agents |
 | `obsauto/teracopy.py` | `find_exe()`, `copy_into()` | TeraCopy CLI helper for bulk NAS transfer (soft optional); Nebula still SHA-256 verifies both ends afterwards |
 | `obsauto/audio_detect.py` | `AudioKeepAlive` | Detect whether a watched app (e.g. Discord) is producing audio |
-| `obsauto/discord_detect.py` | `discord_voice_active()` | Detect an *active* Discord voice/video call (not merely Discord.exe open) - holds a recording across game switches |
+| `obsauto/discord_detect.py` | `discord_voice_active()`, `discord_call_state()` | Detect an *active* Discord voice/video call (not merely Discord.exe open) - holds a recording across game switches. `discord_call_state` keeps "unknown" separate from "no" |
 | `obsauto/mic_policy.py` | `enforce`, `choose_device`, `zzz_mic_muted` | Never open the AirPod mic; mute mics during ZZZ unless a Discord call is live |
 | `obsauto/moonlight.py` | `start_stream()`, `wait_until_streaming()`, `end_session()` | Launch/control Moonlight via its CLI (soft optional): stream windows, chrome guard, hide/reveal, end session |
 | `obsauto/session_detect.py` | `moonlight_session_active()` | Detect a live Moonlight streaming session |

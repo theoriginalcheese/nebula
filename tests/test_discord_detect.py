@@ -52,6 +52,9 @@ def run():
     try:
         check("no Discord process -> False",
               dd.discord_voice_active(force=True) is False)
+        dd._reset_cache_for_tests()
+        check("no Discord process -> call state no",
+              dd.discord_call_state(force=True) == "no")
     finally:
         dd._discord_pids = real_pids
         dd._reset_cache_for_tests()
