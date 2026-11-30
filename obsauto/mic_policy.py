@@ -122,7 +122,7 @@ def _current_is_banned(device_id, devices, default_name):
 
 
 def plan(mics, devices_by_input, basename, display_name, call_state,
-         default_name="", hold=None):
+         default_name="", hold=None, recording=False):
     """Changes to apply. Each item is name, optional device_id, optional muted.
 
     ``mics`` entries are ``{name, device_id, muted}``. Device lists are
@@ -202,11 +202,20 @@ def plan(mics, devices_by_input, basename, display_name, call_state,
             desired = True if shares else False
             reason = "duplicate" if shares else "call"
         elif leaving:
-            desired = True if shares else bool(saved.get(mic["name"], mic["muted"]))
-            reason = "duplicate" if shares else "restore"
-        elif shares:
+            # While a file is open the second fader stays shut so the mic
+            # is not recorded twice. With nothing recording, put it back.
+            if shares and recording:
+                desired = True
+                reason = "duplicate"
+            else:
+                desired = bool(saved.get(mic["name"], mic["muted"]))
+                reason = "restore"
+        elif shares and recording:
             desired = True
             reason = "duplicate"
+        elif shares and not recording and mic["muted"]:
+            desired = False
+            reason = "idle"
 
         action = {"name": mic["name"]}
         if mic["target"] and mic["target"] != mic["current"]:
@@ -321,9 +330,15 @@ def enforce(obs, game_basename, game_name, call_state,
             "device_id": raw,
             "muted": bool(mute.get("inputMuted")),
         })
+    recording = False
+    try:
+        status = obs.get_record_status() or {}
+        recording = bool(status.get("outputActive"))
+    except Exception:
+        recording = False
     actions = plan(
         mics, devices_by_input, game_basename, game_name,
-        call_state, default_capture_name or "", _hold,
+        call_state, default_capture_name or "", _hold, recording,
     )
     notes = []
     for action in actions:
@@ -350,6 +365,8 @@ def enforce(obs, game_basename, game_name, call_state,
                 notes.append("Muted %s — same mic, not doubled." % name)
             elif reason == "restore":
                 notes.append("Restored %s — left ZZZ." % name)
+            elif reason == "idle":
+                notes.append("Opened %s — nothing is recording." % name)
             else:
                 notes.append("Unmuted %s — Discord call." % name)
     return notes

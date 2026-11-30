@@ -230,9 +230,13 @@ def plan(inputs, keep_on_mix=False):
         if wanted is not None and not _same_tracks(item.get("tracks"), wanted):
             action["tracks"] = wanted
         muted = item.get("muted")
-        if category == "blocked" or category == "desktop" or _is_brave(item):
+        if category == "blocked" or _is_brave(item):
             if muted is not True:
                 action["muted"] = True
+        elif category == "desktop" and muted is True:
+            # Kept out of the file by having no track. The red mute
+            # button made the whole mixer look shut.
+            action["muted"] = False
         elif category == "music" and muted is True:
             action["muted"] = False
         if len(action) > 2:
@@ -482,6 +486,8 @@ def enforce(obs, playing=None):
                 notes.append("Muted %s — the game capture already records it." % name)
             elif action["muted"]:
                 notes.append("Muted %s — it was mixing every app together." % name)
+            elif action["category"] == "desktop":
+                notes.append("Opened %s — it is not on a recorded track." % name)
             else:
                 notes.append("Opened %s on the music track." % name)
     return notes

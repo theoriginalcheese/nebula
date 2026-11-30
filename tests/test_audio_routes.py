@@ -62,8 +62,12 @@ def run():
           tracks_on(split["Brave"]) == {4} and split["Brave"]["muted"] is True)
     check("spotify is opened onto the music track only",
           tracks_on(split["Spotify"]) == {4} and split["Spotify"]["muted"] is False)
-    check("desktop is muted and on no track",
-          tracks_on(split["Desktop Audio"]) == set() and split["Desktop Audio"]["muted"] is True)
+    check("desktop is on no track and not muted",
+          tracks_on(split["Desktop Audio"]) == set() and "muted" not in split["Desktop Audio"])
+    desktop_red = dict(desktop, muted=True, tracks=ar.track_map(()))
+    opened = ar.plan([desktop_red], False)
+    check("a red desktop fader is opened",
+          opened and opened[0].get("muted") is False and "tracks" not in opened[0])
     check("game stays on track 1 only", tracks_on(split["Game Capture (Auto)"]) == {1})
     check("the split does not touch the mic mute", "muted" not in split["mini mic"])
     check("mic is alone on track 2", tracks_on(split["mini mic"]) == {2})

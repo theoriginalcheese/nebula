@@ -100,9 +100,18 @@ def run():
             {"name": "Mic/Aux", "device_id": REALTEK, "muted": False},
             {"name": "mini mic", "device_id": REALTEK, "muted": False},
         ],
-        lists, "helldivers2.exe", "Helldivers 2", False, "")
-    check("duplicate realtek mic is muted off ZZZ",
+        lists, "helldivers2.exe", "Helldivers 2", False, "",
+        recording=True)
+    check("duplicate realtek mic is muted while recording",
           any(item["name"] == "Mic/Aux" and item.get("muted") is True for item in dup))
+    idle = mp.plan(
+        [
+            {"name": "Mic/Aux", "device_id": REALTEK, "muted": True},
+            {"name": "mini mic", "device_id": REALTEK, "muted": False},
+        ],
+        lists, "helldivers2.exe", "Helldivers 2", False, "")
+    check("an idle mixer opens the duplicate mic",
+          any(item["name"] == "Mic/Aux" and item.get("muted") is False for item in idle))
     check("mini mic mute is not forced off ZZZ",
           all(item["name"] != "mini mic" for item in dup))
 
