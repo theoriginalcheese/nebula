@@ -18,9 +18,9 @@ Nebula's data is the classification file, through `merge_classifications` +
 an atomic replace, so a verdict survives a restart without clobbering
 another machine's additions. Thumbnails and measured lengths live in the
 app cache, never beside the recording. `clip.delete` and `clip.trim` are
-refused, and the recording controls are refused too,
-because this agent is not wired to OBS and a pretend recording would put a
-pretend clip in the library.
+refused, and the recording controls are refused too. A pretend
+Start/Stop would put a pretend clip in the library. GetRecordStatus is
+read so a real pause or recording is not reported as the previous clip.
 """
 import hashlib
 import json
@@ -41,7 +41,7 @@ from .app_log import log_to_file
 from .atomic_json import write_json_atomic
 from .fsprobe import isdir_within, isfile_within
 from .mobile_agent import ALLOWED_SETTINGS, MOCK_TOKEN, MobileAgent, _ack, _error, _iso
-from .phone_state import DiskSnapshot, peer_rows
+from .phone_state import DiskSnapshot, peer_label, peer_rows
 
 #: Nebula's own windows and the OBS it drives are never "an unknown app".
 SELF_PROCESSES = frozenset((
@@ -188,7 +188,7 @@ class RealStudio(MobileAgent):
     """A MobileAgent whose state is read from this machine, not seeded."""
 
     def __init__(self, token, disk=None, foreground=None, tailscale_status=None,
-                 clock=time.time, obs_probe=None):
+                 clock=time.time, obs_probe=None, record_status=None):
         super().__init__(token, [], [], [], [], None)
         self.disk = disk or DiskSnapshot()
         self.store = ClassStore(self.disk)
@@ -196,6 +196,17 @@ class RealStudio(MobileAgent):
         self._status = tailscale_status or _tailscale_status
         self._obs_probe = obs_probe or probe_obs
         self._obs_checked = (0.0, False)
+        # Tests pass a stub. Production asks OBS. The default reads nothing,
+        # so a unit test never opens the machine's real websocket.
+        if record_status == "live":
+            self._record = self._ask_obs
+        elif record_status is None:
+            self._record = lambda: None
+        else:
+            self._record = record_status
+        self._record_checked = (0.0, None)
+        self._paused_since = None
+        self.host_name = ""
         self._queued = frozenset()
         self._rows_sig = None
         self._session_rows = []
@@ -232,8 +243,14 @@ class RealStudio(MobileAgent):
         self.clips = self._clips(now)
         self._build_games()
         self.pending = self._pending(now)
-        self.peers = [{"name": row["name"], "online": row["online"], "isHost": False}
-                      for row in peer_rows(self._safe_status())]
+        status = self._safe_status()
+        self.host_name = peer_label(status.get("self") or {}) or ""
+        peers = [{"name": row["name"], "online": row["online"], "isHost": False}
+                 for row in peer_rows(status)]
+        if self.host_name:
+            peers.insert(0, {"name": self.host_name, "online": bool(status.get("self_online")),
+                             "isHost": True})
+        self.peers = peers
         self.settings = self._settings()
         self.session = self._real_session()
 
@@ -330,7 +347,57 @@ class RealStudio(MobileAgent):
                        scene="", storageFreeBytes=free, storageTotalBytes=total,
                        estimatedRemaining=remaining)
         clips = getattr(self, "clips", None) or []
-        if clips:
+        try:
+            obs = self._record() or None
+        except Exception as exc:
+            log_to_file("[PHONE] record status failed: %s" % type(exc).__name__)
+            obs = None
+        spans = self._spans()
+        live = next((span for span in reversed(spans) if span.get("live")), None)
+        finished = [span for span in spans if not span.get("live")]
+        active = bool(obs and obs.get("active"))
+        if active:
+            name = (live or {}).get("game") or (clips[0]["game"]["name"] if clips else None)
+            session["state"] = "paused" if obs.get("paused") else "recording"
+            session["game"] = _game_ref(name)
+            session["bytesWritten"] = int(obs.get("bytes") or 0)
+            if obs.get("paused"):
+                gaps = (live or {}).get("gaps") or []
+                if gaps:
+                    self._paused_since = gaps[-1][0]
+                elif self._paused_since is None:
+                    self._paused_since = self._time()
+                session["pausedAt"] = _iso(datetime.fromtimestamp(
+                    self._paused_since, timezone.utc))
+            else:
+                self._paused_since = None
+                session["pausedAt"] = None
+            if live and live.get("start"):
+                session["startedAt"] = _iso(datetime.fromtimestamp(live["start"], timezone.utc))
+            elif obs.get("duration") is not None:
+                # No open span (the recording was not started by this log).
+                # OBS's own output time is the clock; a missing duration stays
+                # unset so the phone shows an em dash rather than 00:00:00.
+                end = self._paused_since if obs.get("paused") and self._paused_since else self._time()
+                session["startedAt"] = _iso(datetime.fromtimestamp(
+                    end - float(obs["duration"]), timezone.utc))
+            else:
+                session["startedAt"] = None
+        else:
+            self._paused_since = None
+            session["state"] = "idle"
+            session["game"] = None
+            session["startedAt"] = None
+            session["pausedAt"] = None
+            session["bytesWritten"] = 0
+        card_span = None
+        if not active and live is not None and (not finished or live.get("start", 0) >= finished[-1].get("start", 0)):
+            card_span = live
+        elif finished:
+            card_span = finished[-1]
+        if card_span is not None:
+            session["lastSession"] = self._session_card(card_span, clips)
+        elif clips:
             newest = clips[0]
             session["lastSession"] = {
                 "game": newest["game"],
@@ -343,6 +410,79 @@ class RealStudio(MobileAgent):
         else:
             session["lastSession"] = None
         return session
+
+    def _session_card(self, span, clips):
+        """One finished (or abandoned) recording for the idle card."""
+        name = span.get("game") or ""
+        match = next((clip for clip in clips
+                      if clip["game"]["name"].lower() == str(name).lower()), None)
+        if span.get("live"):
+            ended = _epoch(match["createdAt"]) if match else (span.get("start") or self._time())
+            duration = 0
+        else:
+            ended = span.get("end") or self._time()
+            duration = session_log.span_recorded_seconds(span, now=self._time())
+        size = span.get("size")
+        if not size and match:
+            size = match.get("bytes") or 0
+        return {
+            "game": _game_ref(name),
+            "endedAt": _iso(datetime.fromtimestamp(ended, timezone.utc)),
+            "duration": duration or 0,
+            "bytes": int(size or 0),
+            "highlightCount": len(span.get("marks") or []),
+            "offload": (match or {}).get("offload") or "none",
+        }
+
+    def _ask_obs(self):
+        """GetRecordStatus, cached a few seconds. None when OBS is not up.
+
+        The password stays in this process. The phone receives active, paused
+        and a byte count, never a path and never the password.
+        """
+        now = self._time()
+        stamp, last = self._record_checked
+        if stamp and now - stamp < 5.0:
+            return last
+        if not self.obs_connected:
+            return None
+        cfg = self._cfg()
+        box = {}
+
+        def run():
+            client = None
+            try:
+                from .obs_client import OBSClient
+                client = OBSClient(
+                    cfg.get("obs_host") or "localhost",
+                    int(cfg.get("obs_port") or 4455),
+                    cfg.get("obs_password") or "",
+                )
+                client.connect(timeout=2)
+                status = client.get_record_status() or {}
+                box["row"] = {
+                    "active": bool(status.get("outputActive")),
+                    "paused": bool(status.get("outputPaused")),
+                    "bytes": int(status.get("outputBytes") or 0),
+                }
+                raw_duration = status.get("outputDuration")
+                if isinstance(raw_duration, (int, float)) and not isinstance(raw_duration, bool):
+                    box["row"]["duration"] = max(0.0, float(raw_duration) / 1000.0)
+            except Exception:
+                box["row"] = None
+            finally:
+                if client is not None:
+                    try:
+                        client.disconnect()
+                    except Exception:
+                        pass
+
+        worker = threading.Thread(target=run, name="nebula-obs-status", daemon=True)
+        worker.start()
+        worker.join(2.5)
+        row = box.get("row") if not worker.is_alive() else None
+        self._record_checked = (now, row)
+        return row
 
     def _estimated_remaining(self, free, total):
         """Seconds of recording the disk has left, or None.
@@ -576,6 +716,8 @@ class RealStudio(MobileAgent):
         self.refresh()
         view = super().snapshot()
         view["games"] = self.games
+        view["host"] = {"name": self.host_name, "online": bool(
+            self._safe_status().get("self_online"))}
         return view
 
     def _list_clips(self, mid, data):
@@ -860,9 +1002,18 @@ class RealStudio(MobileAgent):
                     if row["id"] in prev and prev[row["id"]] != meta.get(row["id"]):
                         events.append(self._event("clip.updated", row))
             last["clip_meta"] = meta
-            session_sig = json.dumps(self.session.get("lastSession"), sort_keys=True)
+            session_sig = json.dumps({
+                "state": self.session.get("state"),
+                "game": (self.session.get("game") or {}).get("name"),
+                "startedAt": self.session.get("startedAt"),
+                "pausedAt": self.session.get("pausedAt"),
+                "bytes": self.session.get("bytesWritten"),
+                "last": self.session.get("lastSession"),
+                "obs": self.obs_connected,
+            }, sort_keys=True)
             if last.get("session") is not None and last["session"] != session_sig:
                 events.append(self._event("session", self.session))
+                events.append(self._event("obs", {"connected": self.obs_connected}))
             last["session"] = session_sig
             return events
 
@@ -936,6 +1087,9 @@ class RealStudio(MobileAgent):
                 time.sleep(2.0)
                 continue
             measured = _measure_clip(job["path"], job["dest"])
+            measured["size"] = job.get("size")
+            measured["mtime"] = job.get("mtime")
+            measured["tried_at"] = job.get("tried_at") or time.time()
             with self._lock:
                 self._media[job["id"]] = measured
 
@@ -944,16 +1098,31 @@ class RealStudio(MobileAgent):
         if not root:
             return None
         _, rows = self._clip_cache
+        now = self._time()
         for row in rows:
             clip_id = _clip_id(row["rel"])
-            if clip_id in self._media:
-                continue
-            full = _inside(root, row.get("rel") or "")
             size = row.get("size") or 0
-            if full is None or size < _PROBE_MIN_BYTES:
-                self._media[clip_id] = {"duration": None, "thumb": False}
+            mtime = row.get("mtime") or 0
+            known = self._media.get(clip_id)
+            if known and known.get("thumb"):
                 continue
-            return {"id": clip_id, "path": full,
+            # A file that was still tiny, or whose first ffmpeg pass failed,
+            # used to be marked done forever. The phone then had no still
+            # even after the recording grew. Retry when the file changes,
+            # and not more than once every 30 seconds.
+            if known:
+                changed = size != known.get("size") or mtime != known.get("mtime")
+                if not changed or now - (known.get("tried_at") or 0) < 30:
+                    continue
+            full = _inside(root, row.get("rel") or "")
+            if full is None or size < _PROBE_MIN_BYTES:
+                self._media[clip_id] = {
+                    "duration": None, "thumb": False, "size": size,
+                    "mtime": mtime, "tried_at": now,
+                }
+                continue
+            return {"id": clip_id, "path": full, "size": size, "mtime": mtime,
+                    "tried_at": now,
                     "dest": os.path.join(self._cache_dir(), clip_id + ".jpg")}
         return None
 
@@ -1174,7 +1343,15 @@ def _jpeg_file(path):
         return False
 
 
+def _game_ref(name):
+    text = str(name or "").strip()
+    if not text:
+        return None
+    return {"id": _slug(text), "name": text}
+
+
 def build_real_agent(root=None, token=None, **kwargs):
     """The studio `python -m obsauto.mobile_agent` serves by default."""
     token = token or os.environ.get("NEBULA_MOBILE_TOKEN") or MOCK_TOKEN
+    kwargs.setdefault("record_status", "live")
     return RealStudio(token, disk=DiskSnapshot(root=root), **kwargs)

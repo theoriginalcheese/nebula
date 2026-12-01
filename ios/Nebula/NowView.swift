@@ -112,13 +112,7 @@ struct NowView: View {
                             .font(Theme.TypeScale.bufferLine)
                             .foregroundStyle(Theme.violetLight)
                     } else {
-                        TimelineView(.periodic(from: .now, by: 1.0)) { context in
-                            RollingClock(
-                                seconds: model.elapsed(at: context.date),
-                                paused: session.state == "paused",
-                                size: Theme.Size.clockBento
-                            )
-                        }
+                        sessionClock(session, size: Theme.Size.clockBento)
                     }
                 }
                 Spacer(minLength: 4)
@@ -144,13 +138,7 @@ struct NowView: View {
                         .font(Theme.TypeScale.bufferLine)
                         .foregroundStyle(Theme.violetLight)
                 } else {
-                    TimelineView(.periodic(from: .now, by: 1.0)) { context in
-                        RollingClock(
-                            seconds: model.elapsed(at: context.date),
-                            paused: session.state == "paused",
-                            size: Theme.Size.clockGame
-                        )
-                    }
+                    sessionClock(session, size: Theme.Size.clockGame)
                 }
                 Spacer(minLength: 4)
                 transportControls(session)
@@ -176,13 +164,7 @@ struct NowView: View {
                         .font(Theme.TypeScale.cardTitle)
                         .foregroundStyle(Theme.violetLight)
                 } else {
-                    TimelineView(.periodic(from: .now, by: 1.0)) { context in
-                        RollingClock(
-                            seconds: model.elapsed(at: context.date),
-                            paused: session.state == "paused",
-                            size: Theme.Size.clockClips
-                        )
-                    }
+                    sessionClock(session, size: Theme.Size.clockClips)
                 }
             }
             Spacer(minLength: 4)
@@ -314,7 +296,7 @@ struct NowView: View {
                     Circle()
                         .fill(online ? Theme.teal : tone.tertiary)
                         .frame(width: 6, height: 6)
-                    Text(online ? "Studio PC online" : "Studio PC is offline")
+                    Text(online ? "\(model.studioHost) online" : "\(model.studioHost) is offline")
                         .font(Theme.TypeScale.subtitle)
                         .foregroundStyle(online ? Theme.teal : tone.tertiary)
                 }
@@ -644,10 +626,23 @@ struct NowView: View {
         }
     }
 
+    private var offloadDestination: String {
+        let known = model.studio?.settings.offloadTarget.flatMap { $0.isEmpty ? nil : $0 }
+        // The NAS folder is often just "OBS", which reads as the app rather
+        // than the machine the copies are going to.
+        if let known, known.compare("OBS", options: .caseInsensitive) == .orderedSame,
+           (model.studio?.peers ?? []).contains(where: {
+               $0.name.compare("nas", options: .caseInsensitive) == .orderedSame
+           }) {
+            return "nas"
+        }
+        return known ?? "—"
+    }
+
     private var offloadTile: some View {
         let active = (model.studio?.clips ?? []).filter { $0.offload.isActive }
         let known = model.studio?.settings.offloadTarget.flatMap { $0.isEmpty ? nil : $0 }
-        let target = known ?? "—"
+        let target = offloadDestination
 
         return tileCard {
             if active.isEmpty {
@@ -680,7 +675,7 @@ struct NowView: View {
                 HStack(alignment: .firstTextBaseline) {
                     Eyebrow(text: "Offload")
                     Spacer(minLength: 4)
-                    Text(movingProgress.map { "\(Int(($0 * 100).rounded()))%" } ?? "—")
+                    Text(movingProgress.map { "\(Int(($0 * 100).rounded()))%" } ?? "Queued")
                         .font(Theme.TypeScale.captionTabular)
                         .foregroundStyle(Theme.amberDeep)
                 }
@@ -701,7 +696,9 @@ struct NowView: View {
                 }
                 .frame(height: 5)
 
-                Text("\(active.count) clips · \(StudioFormat.bytes(bytesRemaining)) left")
+                Text(bytesRemaining.map {
+                    "\(active.count) clips · \(StudioFormat.bytes($0)) left"
+                } ?? "\(active.count) queued")
                     .font(Theme.TypeScale.caption)
                     .foregroundStyle(tone.tertiary)
                     .lineLimit(1)
@@ -966,6 +963,24 @@ struct NowView: View {
     }
 
     // MARK: - Helpers & Charts
+
+    /// An unknown start is an em dash. 00:00:00 is only a real elapsed time.
+    @ViewBuilder private func sessionClock(_ session: Session, size: CGFloat) -> some View {
+        if session.startedAt == nil {
+            Text("—")
+                .font(Theme.TypeScale.heroClock(size))
+                .foregroundStyle(session.state == "paused" ? Theme.ink2 : Theme.gold)
+                .accessibilityLabel("Elapsed time unknown")
+        } else {
+            TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                RollingClock(
+                    seconds: model.elapsed(at: context.date),
+                    paused: session.state == "paused",
+                    size: size
+                )
+            }
+        }
+    }
 
     private func sessionStatusChip(_ session: Session) -> some View {
         switch session.state {

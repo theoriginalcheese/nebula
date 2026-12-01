@@ -33,9 +33,10 @@ struct RemoteView: View {
                             .shadow(color: Theme.violet.opacity(0.25), radius: 15)
 
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("Studio PC")
+                            Text(model.studioHost)
                                 .font(Theme.TypeScale.cardTitleLarge)
                                 .foregroundStyle(Theme.ink)
+                                .lineLimit(1)
 
                             HStack(spacing: 6) {
                                 Circle()
@@ -150,7 +151,7 @@ struct RemoteView: View {
                                         .font(Theme.TypeScale.rowLabel)
                                         .foregroundStyle(Theme.ink)
                                         .lineLimit(1)
-                                    Text(peer.online ? "Online" : "Offline")
+                                    Text(peer.isHost && peer.online ? "This PC" : (peer.online ? "Online" : "Offline"))
                                         .font(Theme.TypeScale.caption)
                                         .foregroundStyle(peer.online ? Theme.teal : tone.tertiary)
                                 }

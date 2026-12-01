@@ -3808,6 +3808,12 @@ def main():
     if not allow_multi:
         host_mod.arm_wake_event()
 
+    try:
+        from obsauto.mobile_agent import ensure_phone_agent
+        ensure_phone_agent()
+    except Exception as exc:
+        log_to_file("[PHONE] studio did not start: %s" % type(exc).__name__)
+
     api = Api()
     host = host_mod.NebulaHost(api.cfg)
 

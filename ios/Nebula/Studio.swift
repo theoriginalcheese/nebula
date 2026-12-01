@@ -16,14 +16,26 @@ struct Output: Codable, Equatable {
     var fps: Int
     var encoder: String
 
+    /// A blank picture is an empty line, so the lock screen shows an em dash
+    /// rather than "p0" from a zero frame rate and an empty resolution.
     var line: String {
         let height: String
         if let mark = resolution.split(separator: "x").last, !mark.isEmpty {
             height = String(mark)
         } else {
-            height = resolution
+            height = resolution.trimmingCharacters(in: .whitespaces)
         }
-        return "\(height)p\(fps) · \(encoder)"
+        let picture = !height.isEmpty && fps > 0
+        if picture && !encoder.isEmpty {
+            return "\(height)p\(fps) · \(encoder)"
+        }
+        if picture {
+            return "\(height)p\(fps)"
+        }
+        if !encoder.isEmpty {
+            return encoder
+        }
+        return ""
     }
 }
 

@@ -118,6 +118,14 @@ final class AppModel: ObservableObject {
     }
 
     var hasSavedToken: Bool { endpoint != nil }
+
+    /// The PC this snapshot came from. Falls back to the old label until a
+    /// host row arrives, so an offline cache still has a name.
+    var studioHost: String {
+        let named = studio?.peers.first { $0.isHost }?.name
+        if let named, !named.isEmpty { return named }
+        return "Studio PC"
+    }
     var controlsEnabled: Bool { link == .online && studio?.obsConnected != false }
     var pendingApp: PendingApp? { studio?.pending.first { $0.id == classifyID } }
 
@@ -570,8 +578,12 @@ final class AppModel: ObservableObject {
             endActivity()
             return
         }
-        let frozen = session.state == "paused" ? StudioFormat.clock(elapsed(at: Date())) : nil
-        let start = Date().addingTimeInterval(-(frozen == nil ? elapsed(at: Date()) : 0))
+        let known = session.startedAt != nil
+        let elapsedNow = elapsed(at: Date())
+        let frozen: String? = (session.state == "paused" || !known)
+            ? (known ? StudioFormat.clock(elapsedNow) : "—")
+            : nil
+        let start = Date().addingTimeInterval(known && frozen == nil ? -elapsedNow : 0)
         let state = RecordingActivity.ContentState(
             state: session.state,
             game: session.game?.name ?? "Studio PC",

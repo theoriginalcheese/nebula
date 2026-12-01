@@ -154,8 +154,11 @@ with tempfile.TemporaryDirectory() as root:
     peers = snap["peers"]
     check("every named peer is sent, online or not",
           [p["name"] for p in peers] == [
-              "llm", "nas", "Framework", "iphone172-1", "strix-laptop-1"], peers)
-    check("the local node is skipped", all(p["name"].lower() != "strix-laptop" for p in peers))
+              "Strix-Laptop", "llm", "nas", "Framework", "iphone172-1", "strix-laptop-1"],
+          peers)
+    check("the connected PC is the host, and its duplicate node is not listed again",
+          peers[0]["isHost"] is True and peers[0]["online"] is True
+          and sum(1 for p in peers if p["name"].lower() == "strix-laptop") == 1)
     check("no IP address anywhere in the payload",
           not re.search(r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b", json.dumps(snap)))
     check("peer rows are name/online/isHost only",
@@ -560,6 +563,66 @@ with tempfile.TemporaryDirectory() as root:
     agent.refresh(force=True)
     check("under three days of history the estimate is null, not a guess",
           agent.session["estimatedRemaining"] is None)
+
+# A paused recording is the live card, not whatever file happens to be newest.
+with tempfile.TemporaryDirectory() as root:
+    rec = os.path.join(root, "recordings", "Honkai Star rail")
+    os.makedirs(rec)
+    with open(os.path.join(rec, "live.mkv"), "wb") as fh:
+        fh.write(b"x" * 2048)
+    started = time.time() - 600
+    with open(os.path.join(root, "sessions.jsonl"), "w", encoding="utf-8") as fh:
+        fh.write(json.dumps({"ts": started, "type": "rec_start", "game": "Honkai Star rail"}) + "\n")
+        fh.write(json.dumps({"ts": started - 8000, "type": "rec_stop", "game": "ZZZ",
+                             "duration": 100, "size": 50}) + "\n")
+    agent = RealStudio(
+        MOCK_TOKEN, disk=DiskSnapshot(root=root), foreground=Foreground(),
+        tailscale_status=fake_status,
+        record_status=lambda: {"active": True, "paused": True, "bytes": 548864},
+        clock=lambda: started + 600,
+    )
+    # make() writes config; this constructor needs the root too.
+    write(os.path.join(root, "config.json"),
+          {"recording_root": os.path.join(root, "recordings"), "sync_folder": ""})
+    agent.disk._config = None
+    agent.refresh(force=True)
+    check("a paused OBS recording is the live game, not the previous clip",
+          agent.session["state"] == "paused"
+          and (agent.session.get("game") or {}).get("name") == "Honkai Star rail"
+          and agent.session["bytesWritten"] == 548864,
+          agent.session)
+    check("the host name is on the snapshot",
+          agent.snapshot()["host"]["name"] == "Strix-Laptop")
+    check("a live span supplies the clock, not a guessed zero",
+          agent.session.get("startedAt") is not None)
+
+# OBS is paused but this log never saw the start. The clock comes from
+# OBS's own duration. With no duration, the start stays unset.
+with tempfile.TemporaryDirectory() as root:
+    rec = os.path.join(root, "recordings", "Honkai Star rail")
+    os.makedirs(rec)
+    with open(os.path.join(rec, "held.mkv"), "wb") as fh:
+        fh.write(b"x" * 2048)
+    moment = 1_700_000_000.0
+    agent = RealStudio(
+        MOCK_TOKEN, disk=DiskSnapshot(root=root), foreground=Foreground(),
+        tailscale_status=fake_status,
+        record_status=lambda: {"active": True, "paused": True, "bytes": 100, "duration": 600},
+        clock=lambda: moment,
+    )
+    write(os.path.join(root, "config.json"),
+          {"recording_root": os.path.join(root, "recordings"), "sync_folder": ""})
+    agent.disk._config = None
+    agent.refresh(force=True)
+    started_at = agent.session.get("startedAt") or ""
+    check("a paused recording with no span uses OBS duration for the clock",
+          agent.session["state"] == "paused" and started_at.startswith("2023-11-14T22:03:20"),
+          started_at)
+    agent._record = lambda: {"active": True, "paused": True, "bytes": 100}
+    agent._record_checked = (0, None)
+    agent.refresh(force=True)
+    check("a paused recording with no duration does not invent 00:00:00",
+          agent.session["state"] == "paused" and agent.session.get("startedAt") is None)
 
 source = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                            "obsauto", "mobile_real.py"), encoding="utf-8").read()

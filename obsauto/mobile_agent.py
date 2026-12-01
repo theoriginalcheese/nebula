@@ -914,6 +914,54 @@ _DISPATCH = {
 }
 
 
+def ensure_phone_agent():
+    """Listen on the tailnet if nothing already does.
+
+    The phone stays on its last snapshot whenever this process is down, which
+    is what left Studio PC looking offline while a game was still paused in
+    OBS. A second copy is not started. The device token is not printed.
+    """
+    import subprocess
+    import sys
+
+    from obsauto import tailscale as ts
+    from obsauto.version import is_frozen
+
+    if is_frozen():
+        return False
+    try:
+        status = ts.status()
+    except Exception:
+        status = None
+    ips = ((status or {}).get("self") or {}).get("ips") or []
+    host = ips[0] if ips else None
+    if not host:
+        return False
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    probe.settimeout(0.4)
+    try:
+        probe.connect((host, DEFAULT_PORT))
+        return False
+    except OSError:
+        pass
+    finally:
+        probe.close()
+    flags = 0
+    if sys.platform == "win32":
+        flags = 0x00000008 | 0x00000200 | 0x08000000  # detached, new group, no window
+    try:
+        subprocess.Popen(
+            [sys.executable, "-m", "obsauto.mobile_agent"],
+            cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=flags,
+        )
+    except OSError:
+        return False
+    return True
+
+
 def main(argv=None):
     """Serve a studio on the Tailscale address only.
 
