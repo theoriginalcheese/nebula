@@ -308,11 +308,21 @@ class OBSClient:
     def remove_input(self, input_name):
         self.call("RemoveInput", {"inputName": input_name})
 
+    def get_input_settings(self, input_name):
+        return self.call("GetInputSettings", {"inputName": input_name}).get("inputSettings") or {}
+
     def set_input_settings(self, input_name, settings, overlay=True):
         self.call("SetInputSettings", {
             "inputName": input_name,
             "inputSettings": settings,
             "overlay": overlay,
+        })
+
+    def set_scene_item_enabled(self, scene_name, scene_item_id, enabled):
+        self.call("SetSceneItemEnabled", {
+            "sceneName": scene_name,
+            "sceneItemId": scene_item_id,
+            "sceneItemEnabled": bool(enabled),
         })
 
     def remove_scene_item(self, scene_name, scene_item_id):

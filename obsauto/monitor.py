@@ -9,8 +9,10 @@ if the foreground window isn't a classified game (e.g. a launcher window is
 briefly focused while the game itself loads in the background).
 
 On a change, we stop whatever OBS is currently recording and, if there's a
-new target, create its folder, retarget the shared dynamic Game Capture
-source at the right window, and start a fresh recording. This covers
+new target, create its folder, retarget capture at the right window, and
+start a fresh recording. Most games use the shared Game Capture source.
+cs2.exe refuses that hook, so it is recorded with Window Capture instead;
+leaving Game Capture pointed at it stalls the match. This covers
 game-switch, game-close, and idle-pause/resume with one piece of logic.
 
 Exception: while Discord has an *active voice/video call* (see
@@ -73,6 +75,16 @@ def _review_label(title, basename):
 
 
 GAME_CAPTURE_INPUT_NAME = "Game Capture (Auto)"
+WINDOW_CAPTURE_INPUT_NAME = "Window Capture (Auto)"
+# OBS win-capture: 2 is Windows Graphics Capture, and priority 2 follows
+# the executable when the window title changes mid-match.
+_WGC_METHOD = 2
+_WINDOW_PRIORITY_EXE = 2
+# These exes reject OBS's graphics hook. Game Capture then respawns its
+# inject helper every few seconds, and that message hook stalls the game
+# thread. Setting hotkey a second time re-arms the hook, so a source that
+# is already on hotkey must be left alone.
+HOOK_BLOCKED_EXES = frozenset({"cs2.exe"})
 
 # Apps whose recording should track a live *session*, not just the process
 # being open. For a normal game, "process has a window" == "should record".
@@ -142,6 +154,40 @@ def encode_obs_window_id(title, cls, exe):
         return part.replace("#", "#23").replace(":", "#3A")
 
     return f"{encode(title)}:{encode(cls)}:{encode(exe)}"
+
+
+def plan_capture_sources(exe, window_id, current_game_mode):
+    """How to point OBS at this window without hooking a game that refuses it.
+
+    A blocked exe gets Window Capture (no inject) and Game Capture is parked
+    on hotkey, once. Sending hotkey again re-arms the hook. Every other game
+    keeps the shared Game Capture source and the window source is hidden.
+    """
+    blocked = os.path.basename(exe or "").lower() in HOOK_BLOCKED_EXES
+    if blocked:
+        game_settings = None
+        if current_game_mode != "hotkey":
+            game_settings = {"capture_mode": "hotkey"}
+        return {
+            "blocked": True,
+            "game_settings": game_settings,
+            "game_enabled": False,
+            "window_settings": {
+                "method": _WGC_METHOD,
+                "priority": _WINDOW_PRIORITY_EXE,
+                "window": window_id,
+                "cursor": True,
+                "client_area": False,
+            },
+            "window_enabled": True,
+        }
+    return {
+        "blocked": False,
+        "game_settings": {"capture_mode": "window", "window": window_id},
+        "game_enabled": True,
+        "window_settings": None,
+        "window_enabled": False,
+    }
 
 
 def get_idle_duration():
@@ -1117,10 +1163,35 @@ class Monitor:
         except OBSError as e:
             self.log(f"[OBS] Failed to resume: {e}")
 
+    def _scene_item_id(self, scene, source_name):
+        for item in self.obs.get_scene_item_list(scene):
+            if item.get("sourceName") == source_name and item.get("sceneItemId") is not None:
+                return item.get("sceneItemId")
+        return None
+
+    def _set_named_source_enabled(self, scene, source_name, enabled):
+        item_id = self._scene_item_id(scene, source_name)
+        if item_id is None:
+            return False
+        self.obs.set_scene_item_enabled(scene, item_id, enabled)
+        return True
+
+    def _ensure_window_capture(self, scene, settings):
+        names = {item.get("inputName") for item in self.obs.get_input_list()}
+        if WINDOW_CAPTURE_INPUT_NAME not in names:
+            self.obs.create_input(
+                scene, WINDOW_CAPTURE_INPUT_NAME, "window_capture", settings,
+            )
+            return
+        self.obs.set_input_settings(WINDOW_CAPTURE_INPUT_NAME, settings)
+
     def _retarget_game_capture(self, exe_path):
-        """Point the shared dynamic Game Capture source at this window, so
-        OBS's video output shows the right game without needing a
-        hand-maintained source per game."""
+        """Point capture at this window.
+
+        Most games use the shared Game Capture source. A hook-blocked exe
+        (cs2.exe) is recorded with Window Capture instead, and Game Capture
+        is parked on hotkey so OBS stops injecting into the match.
+        """
         info = None
         for pid, path, proc_name, title, cls in list_visible_windows():
             if path == exe_path:
@@ -1131,8 +1202,33 @@ class Monitor:
         title, cls, exe = info
         window_id = encode_obs_window_id(title, cls, exe)
         try:
+            current = self.obs.get_input_settings(GAME_CAPTURE_INPUT_NAME)
+            plan = plan_capture_sources(exe, window_id, current.get("capture_mode"))
+            scene = self.obs.get_current_program_scene()
+            if plan["blocked"]:
+                # Park the hook before the window source is shown. A second
+                # hotkey write re-arms inject-helper, so skip it when the
+                # source is already parked.
+                if plan["game_settings"] is not None:
+                    self.obs.set_input_settings(
+                        GAME_CAPTURE_INPUT_NAME, plan["game_settings"],
+                    )
+                self._set_named_source_enabled(
+                    scene, GAME_CAPTURE_INPUT_NAME, False,
+                )
+                self._ensure_window_capture(scene, plan["window_settings"])
+                self._set_named_source_enabled(
+                    scene, WINDOW_CAPTURE_INPUT_NAME, True,
+                )
+                self.log("[OBS] %s blocks the game hook - recording its window."
+                         % exe)
+                return
+            self._set_named_source_enabled(
+                scene, WINDOW_CAPTURE_INPUT_NAME, False,
+            )
+            self._set_named_source_enabled(scene, GAME_CAPTURE_INPUT_NAME, True)
             self.obs.set_input_settings(
-                GAME_CAPTURE_INPUT_NAME, {"capture_mode": "window", "window": window_id},
+                GAME_CAPTURE_INPUT_NAME, plan["game_settings"],
             )
         except OBSError as e:
             self.log(f"[OBS] Failed to retarget game capture: {e}")
