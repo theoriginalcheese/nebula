@@ -3,16 +3,25 @@ right now, and drives OBS accordingly.
 
 State model: once locked onto a game, we stay locked onto it (sticky) even if
 you alt-tab to Discord/a browser/whatever - only releasing when that game's
-process actually exits. Picking a *new* game to lock onto prefers whichever
-window currently has focus, falling back to scanning all visible windows only
-if the foreground window isn't a classified game (e.g. a launcher window is
-briefly focused while the game itself loads in the background).
+process actually exits. The open file keeps rolling through that alt-tab,
+still pointed at the same game window. Display Capture sits under that
+source while a game is open, and it is hidden for the length of the file
+so an alt-tab cannot show the desktop through a hole. When no game is
+open, the game sources are taken off the scene and Display Capture is
+the picture. Recording pauses when you go idle, or when you pause it
+yourself. A session-gated app (Moonlight) still pauses when its stream
+drops, because local idle is meaningless there. Picking a *new* game to
+lock onto prefers whichever window currently has focus, falling back to
+scanning all visible windows only if the foreground window isn't a
+classified game (e.g. a launcher window is briefly focused while the game
+itself loads in the background).
 
 On a change, we stop whatever OBS is currently recording and, if there's a
 new target, create its folder, retarget capture at the right window, and
 start a fresh recording. Most games use the shared Game Capture source.
-cs2.exe refuses that hook, so it is recorded with Window Capture instead;
-leaving Game Capture pointed at it stalls the match. This covers
+cs2.exe refuses that hook (Trusted Mode), so the picture is Window Capture
+through Windows Graphics Capture, matched by exe. Game Capture is parked so
+it does not keep injecting into the match. This covers
 game-switch, game-close, and idle-pause/resume with one piece of logic.
 
 Exception: while Discord has an *active voice/video call* (see
@@ -48,7 +57,9 @@ from .obs_client import OBSError, is_not_ready_error
 from .recycle import RecycleError, to_recycle_bin
 from . import discord_detect
 from . import audio_routes
+from .window_id import encode_obs_window_id
 from . import mic_policy
+from .obs_layout import apply_obs_layout, install_stop_hotkey
 from . import session_detect
 from .audio_detect import AudioKeepAlive
 
@@ -76,15 +87,17 @@ def _review_label(title, basename):
 
 GAME_CAPTURE_INPUT_NAME = "Game Capture (Auto)"
 WINDOW_CAPTURE_INPUT_NAME = "Window Capture (Auto)"
-# OBS win-capture: 2 is Windows Graphics Capture, and priority 2 follows
-# the executable when the window title changes mid-match.
-_WGC_METHOD = 2
-_WINDOW_PRIORITY_EXE = 2
-# These exes reject OBS's graphics hook. Game Capture then respawns its
-# inject helper every few seconds, and that message hook stalls the game
-# thread. Setting hotkey a second time re-arms the hook, so a source that
-# is already on hotkey must be left alone.
+# These exes reject OBS's graphics hook. CS2 Trusted Mode refuses
+# graphics-hook64.dll unless the game runs with -allow_third_party_software.
+# Game Capture then respawns its inject helper every few seconds, and that
+# message hook stalls the game thread. Setting hotkey a second time re-arms
+# the hook, so a source that is already on hotkey must be left alone.
+# Window Capture method 2 (Windows Graphics Capture) films them instead. It
+# keeps the game window even when another window is in front, but a
+# minimised window (exclusive fullscreen after alt-tab) is a black frame.
 HOOK_BLOCKED_EXES = frozenset({"cs2.exe"})
+WINDOW_CAPTURE_WGC = 2
+WINDOW_PRIORITY_EXE = 2
 
 # Apps whose recording should track a live *session*, not just the process
 # being open. For a normal game, "process has a window" == "should record".
@@ -142,26 +155,13 @@ def game_folder_under(root, display_name):
     return folder
 
 
-def encode_obs_window_id(title, cls, exe):
-    """Build the "Title:Class:Exe" string OBS's game/window capture sources
-    use to identify a window, matching OBS's own escaping (escape '#' first,
-    then ':' - reversing the order would mangle the '#' just introduced by
-    the colon escape). Verified against a real captured string from this
-    OBS install: 'Honkai#3A Star Rail:UnityWndClass:StarRail.exe' decodes to
-    title 'Honkai: Star Rail'.
-    """
-    def encode(part):
-        return part.replace("#", "#23").replace(":", "#3A")
-
-    return f"{encode(title)}:{encode(cls)}:{encode(exe)}"
-
-
 def plan_capture_sources(exe, window_id, current_game_mode):
     """How to point OBS at this window without hooking a game that refuses it.
 
-    A blocked exe gets Window Capture (no inject) and Game Capture is parked
-    on hotkey, once. Sending hotkey again re-arms the hook. Every other game
-    keeps the shared Game Capture source and the window source is hidden.
+    A blocked exe is filmed by Window Capture through Windows Graphics
+    Capture, matched by exe, and Game Capture is parked on hotkey, once.
+    Sending hotkey again re-arms the hook. Every other game keeps the
+    shared Game Capture source and the window source is hidden.
     """
     blocked = os.path.basename(exe or "").lower() in HOOK_BLOCKED_EXES
     if blocked:
@@ -173,11 +173,9 @@ def plan_capture_sources(exe, window_id, current_game_mode):
             "game_settings": game_settings,
             "game_enabled": False,
             "window_settings": {
-                "method": _WGC_METHOD,
-                "priority": _WINDOW_PRIORITY_EXE,
                 "window": window_id,
-                "cursor": True,
-                "client_area": False,
+                "method": WINDOW_CAPTURE_WGC,
+                "priority": WINDOW_PRIORITY_EXE,
             },
             "window_enabled": True,
         }
@@ -410,6 +408,9 @@ def ensure_obs_running(obs_path, log=lambda msg: None, wait=20.0):
     """
     if is_obs_running():
         return True
+    # The End binding has to be on disk before OBS reads the profile.
+    # A running OBS rewrites that file from its own hotkey list on exit.
+    install_stop_hotkey(obs_config_dirs(obs_path), log=log)
     # Before either launch path. The scheduled task's arguments are fixed
     # at registration time, so the flag-based workaround cannot be passed
     # through schtasks /run. Removing the sentinel covers both paths.
@@ -584,7 +585,10 @@ class Monitor:
             config.get("keep_alive_audio_processes", ["discord.exe"]), on_log=self.log,
         )
         self._auto_pause_reason = None
-        self._last_focus_hold_log = 0.0
+        # Scene items we hid so Display Capture cannot show through Game
+        # Capture. Restored when the recording ends. Empty means we hid nothing.
+        self._hidden_display = []
+        self._layout_applied = False
         self._obs_not_ready_since = None
         self._last_obs_recovery_at = 0.0
         self._last_start_fail_logged_at = 0.0
@@ -790,6 +794,7 @@ class Monitor:
         except OBSError:
             status = {}
         if not status.get("outputActive"):
+            self._restore_display_capture()
             return True
         recorded_ms = status.get("outputDuration")
 
@@ -805,6 +810,7 @@ class Monitor:
             self.log("[OBS] Giving up on stop; leaving current recording in place.")
             return False
 
+        self._restore_display_capture()
         self.log(f"[OBS] Stopped recording ({prev_name}).")
         # OBS's own duration excludes paused time; wall clock does not. With
         # the idle timeout at several minutes, a session that recorded 8s and
@@ -903,47 +909,101 @@ class Monitor:
         exe_path, _ = _process_info(pid)
         return exe_path is not None and os.path.basename(exe_path).lower() == basename
 
-    # How often the "waiting for the game" hold may say so in the log.
-    FOCUS_HOLD_LOG_INTERVAL_S = 120.0
+    def _should_auto_pause(self, *, is_idle, is_gated, gate_open,
+                           audio_alive, in_discord_call):
+        """Whether the open file should pause in place, and why.
 
-    def _recorded_game_foreground(self):
-        """True when the game being recorded owns the foreground window.
-
-        Fails **open**. Without pywin32, or when the foreground window's exe
-        can't be read (an elevated game, a splash window with no title), the
-        honest answer is "don't know" - and a check that can't answer must
-        never be the thing that keeps a recording paused for ever. Losing
-        footage to a silent hold is far worse than resuming a beat early.
+        Idle does. A session-gated app (Moonlight) does, once its stream has
+        dropped. Alt-tab does not: the lock stays on the game and the file
+        keeps rolling. A manual pause never comes through here.
         """
-        target = self._recording_target
-        if not target:
-            return True
-        info = get_foreground_window_info()
-        if info is None:
-            return True
-        pid, exe_path, proc_name, _title, _cls = info
-        if pid == target[0]:
-            return True
-        if not exe_path:
-            return True
-        if os.path.basename(exe_path).lower() == target[1]:
-            return True
-        # A *different* game in front also releases the hold, even though it
-        # is not the game on the target. Holding here would mean a session
-        # that records nothing at all: the sticky-target rule keeps the open
-        # recording pointed at the first game until it exits, so a pause that
-        # only the first game can lift would sit through the whole of the
-        # second one. Cache-only - the loop must not block on a Steam lookup.
-        result, _name = self.classifier.peek(exe_path, proc_name)
-        return result == "game"
+        if is_gated:
+            return (not gate_open), "session"
+        if not is_idle or audio_alive or in_discord_call:
+            return False, "idle"
+        return True, "idle"
 
-    def _log_focus_hold(self):
-        now = time.monotonic()
-        if now - self._last_focus_hold_log < self.FOCUS_HOLD_LOG_INTERVAL_S:
+    def _hide_display_capture(self):
+        """Take Display Capture out of the recorded scene.
+
+        It sits behind Game Capture. When the game window stops presenting
+        (alt-tab from a fullscreen game), the hole shows the desktop. Hiding
+        the monitor source keeps the file on the game window. A source the
+        user already had disabled is left alone, so stopping the recording
+        does not turn it back on.
+        """
+        if self._hidden_display or not hasattr(self.obs, "get_scene_item_list"):
             return
-        self._last_focus_hold_log = now
-        name = self._recording_target[2] if self._recording_target else "the game"
-        self.log("[Monitor] Still paused - waiting for %s to be in front again." % name)
+        try:
+            scene = self.obs.get_current_program_scene()
+            if not scene:
+                return
+            for item in self.obs.get_scene_item_list(scene):
+                kind = item.get("inputKind") or ""
+                name = (item.get("sourceName") or "").lower()
+                if kind != "monitor_capture" and name != "display capture":
+                    continue
+                if not item.get("sceneItemEnabled", True):
+                    continue
+                item_id = item.get("sceneItemId")
+                if item_id is None:
+                    continue
+                self.obs.set_scene_item_enabled(scene, item_id, False)
+                self._hidden_display.append((scene, item_id))
+            if self._hidden_display:
+                self.log("[OBS] Hid Display Capture — alt-tab stays on the game.")
+        except Exception as exc:
+            self.log("[OBS] Couldn't hide Display Capture: %s" % exc)
+
+    def _restore_display_capture(self):
+        """Put back only the Display Capture items this recording hid."""
+        saved = getattr(self, "_hidden_display", ())
+        self._hidden_display = []
+        if not saved or not hasattr(self.obs, "set_scene_item_enabled"):
+            return
+        for scene, item_id in saved:
+            try:
+                self.obs.set_scene_item_enabled(scene, item_id, True)
+            except Exception as exc:
+                self.log("[OBS] Couldn't restore Display Capture: %s" % exc)
+        self.log("[OBS] Display Capture restored.")
+
+    def _show_desktop_camera(self):
+        """No game is open. Film the main monitor.
+
+        Window Capture of a closed game is a black frame and sits above
+        Display Capture, so both game sources are taken off the scene.
+        Game Capture's mode is left alone: writing hotkey again re-arms
+        the hook.
+        """
+        if not hasattr(self.obs, "get_scene_item_list"):
+            return
+        try:
+            scene = self.obs.get_current_program_scene()
+            if not scene:
+                return
+            changed = False
+            for item in self.obs.get_scene_item_list(scene) or []:
+                name = item.get("sourceName") or ""
+                item_id = item.get("sceneItemId")
+                if item_id is None:
+                    continue
+                enabled = bool(item.get("sceneItemEnabled", True))
+                if name == "Display Capture":
+                    want = True
+                elif name in (GAME_CAPTURE_INPUT_NAME, WINDOW_CAPTURE_INPUT_NAME):
+                    want = False
+                else:
+                    continue
+                if enabled == want:
+                    continue
+                self.obs.set_scene_item_enabled(scene, item_id, want)
+                changed = True
+            self._hidden_display = []
+            if changed:
+                self.log("[OBS] No game open — showing the main desktop.")
+        except Exception as exc:
+            self.log("[OBS] Couldn't show the desktop camera: %s" % exc)
 
     def _capture_mode(self, basename):
         """record, buffer, or both. Missing data means recording."""
@@ -1140,7 +1200,10 @@ class Monitor:
             if status.get("outputActive") and not status.get("outputPaused"):
                 self.obs.pause_record()
                 name = self._recording_target[2] if self._recording_target else "unknown"
-                detail = "idle" if reason == "idle" else "session ended"
+                detail = {
+                    "idle": "idle",
+                    "session": "session ended",
+                }.get(reason, reason)
                 self.log(f"[OBS] Paused recording ({name}) - {detail}.")
                 self.on_notify("pause", name, {"reason": reason})
                 session_log.append("idle_in", game=name, reason=reason)
@@ -1189,8 +1252,9 @@ class Monitor:
         """Point capture at this window.
 
         Most games use the shared Game Capture source. A hook-blocked exe
-        (cs2.exe) is recorded with Window Capture instead, and Game Capture
-        is parked on hotkey so OBS stops injecting into the match.
+        (cs2.exe) is filmed by Window Capture (Windows Graphics Capture),
+        and Game Capture is parked on hotkey so OBS stops injecting into
+        the match.
         """
         info = None
         for pid, path, proc_name, title, cls in list_visible_windows():
@@ -1378,19 +1442,22 @@ class Monitor:
                     else:
                         self.log(f"[OBS] Start failed (attempt {attempt + 1}): {e}")
                     time.sleep(pause_s)
-            if started:
-                self._recording_started_at = time.time()
-                self.log(f"[OBS] Recording started: {display_name} -> {folder}")
-                self.on_state(game=display_name, folder=folder,
-                              basename=exe, capture=mode)
-                self.on_notify("start", display_name)
-                if exe == self._reopen_cooldown_basename:
-                    self.clear_reopen_cooldown()
-                # No appid field: the classifier has no lookup from an exe back
-                # to a Steam AppID yet. The event shape allows one, and 7d adds
-                # the source; writing a guess in the meantime would be exactly
-                # the fabricated data the spec forbids.
-                session_log.append("rec_start", game=display_name)
+                if started:
+                    self._recording_started_at = time.time()
+                    # The picture is the game window. Hide the monitor so a
+                    # desktop sitting on top of the game does not show through.
+                    self._hide_display_capture()
+                    self.log(f"[OBS] Recording started: {display_name} -> {folder}")
+                    self.on_state(game=display_name, folder=folder,
+                                  basename=exe, capture=mode)
+                    self.on_notify("start", display_name)
+                    if exe == self._reopen_cooldown_basename:
+                        self.clear_reopen_cooldown()
+                    # No appid field: the classifier has no lookup from an exe back
+                    # to a Steam AppID yet. The event shape allows one, and 7d adds
+                    # the source; writing a guess in the meantime would be exactly
+                    # the fabricated data the spec forbids.
+                    session_log.append("rec_start", game=display_name)
             else:
                 if last_error and is_not_ready_error(last_error):
                     self._log_start_failure(
@@ -1402,6 +1469,7 @@ class Monitor:
                 target = None
         else:
             self.on_state(game=None, folder=None, basename=None, capture=None)
+            self._show_desktop_camera()
 
         self._recording_target = target
         self._applied_capture = mode if target is not None else None
@@ -1487,14 +1555,74 @@ class Monitor:
         for note in notes:
             self.log("[Mic] %s" % note)
 
+    def _capture_aimed_at(self):
+        """Executable the enabled game or window source is pointed at.
+
+        None when OBS could not be read. An empty string means a source is
+        on but it has no window.
+        """
+        try:
+            scene = self.obs.get_current_program_scene()
+            items = self.obs.get_scene_item_list(scene) if scene else []
+        except Exception:
+            return None
+        aimed = ""
+        for item in items or []:
+            kind = item.get("inputKind") or ""
+            name = (item.get("sourceName") or "").lower()
+            # Display Capture has no game exe, so it never counts as aimed.
+            if kind == "monitor_capture" or name == "display capture":
+                if item.get("sceneItemEnabled", True):
+                    aimed = "monitor"
+                continue
+            if kind not in ("game_capture", "window_capture"):
+                continue
+            if not item.get("sceneItemEnabled", True):
+                continue
+            name = item.get("sourceName") or ""
+            try:
+                settings = self.obs.get_input_settings(name) or {}
+            except Exception:
+                return None
+            exe = audio_routes.exe_of(settings.get("window") or "").lower()
+            if exe:
+                return exe
+            aimed = ""
+        return aimed
+
+    def _follow_recorded_game(self):
+        """Point the picture at the game this file is actually recording."""
+        target = self._recording_target
+        if not target:
+            return
+        want = (target[1] or "").lower()
+        if not want:
+            return
+        aimed = self._capture_aimed_at()
+        if aimed is None or aimed == want:
+            return
+        exe_path, _name = _process_info(target[0])
+        if not exe_path:
+            for pid, path, _proc, _title, _cls in list_visible_windows():
+                if path and os.path.basename(path).lower() == want:
+                    exe_path = path
+                    break
+        if exe_path:
+            self._retarget_game_capture(exe_path)
+
     def _enforce_audio_routes(self):
         """Split game, mic, Discord and music onto their own tracks.
 
         Does not start or stop the recording. A failure is logged at most
         twice a minute so a missing source cannot stall the poll loop.
+        The game being recorded is required, so its sound stays on the
+        game track even when the hook is parked.
         """
+        required = ()
+        if self._recording_target:
+            required = (self._recording_target[1],)
         try:
-            notes = audio_routes.enforce(self.obs)
+            notes = audio_routes.enforce(self.obs, required_exes=required)
         except Exception as exc:
             error = str(exc)
             now = time.monotonic()
@@ -1554,6 +1682,7 @@ class Monitor:
             # Clearing the target here made the next tick stop-and-restart
             # a recording that was still running, or — if the game had
             # closed — leave OBS recording with nothing tracking it.
+            self._layout_applied = False
             self.on_connection_change(False)
             self.log("[OBS] Connection lost - will keep trying to reconnect.")
 
@@ -1591,8 +1720,25 @@ class Monitor:
                 call_state = discord_detect.discord_call_state()
                 in_discord_call = call_state == "yes"
                 if obs_ready:
+                    if not self._layout_applied:
+                        try:
+                            self._layout_applied = apply_obs_layout(
+                                self.obs, log=self.log)
+                        except Exception as exc:
+                            self.log("[OBS] Layout was not applied: %s" % exc)
                     self._enforce_mic_policy(call_state)
+                    self._follow_recorded_game()
                     self._enforce_audio_routes()
+                    # Manual Stop goes straight to OBS and never passes
+                    # _stop_current_recording, so the scene has to be put
+                    # back from here. Hide is idempotent once it has run.
+                    if (self._recording_target is not None
+                            and self._output_active()):
+                        self._hide_display_capture()
+                    elif self._recording_target is None:
+                        self._show_desktop_camera()
+                    elif self._hidden_display:
+                        self._restore_display_capture()
                 is_gated = (
                     game_still_running
                     and self._recording_target is not None
@@ -1605,35 +1751,20 @@ class Monitor:
                     # the remote host, so GetLastInputInfo reports you idle
                     # even while you're actively playing. So ignore idle
                     # entirely and pause ONLY when the stream itself drops.
-                    should_pause = not self._recording_gate_open(self._recording_target[1])
-                    pause_reason = "session"
+                    gate_open = self._recording_gate_open(self._recording_target[1])
                 else:
-                    should_pause = is_idle
-                    pause_reason = "idle"
-
-                # Discord (or any configured app) producing audio is a
-                # keep-alive: if friends are talking in a voice call, don't
-                # auto-pause even when otherwise idle. Grace-windowed so gaps
-                # between words don't flicker it off.
-                if should_pause and self._audio_keep_alive.active():
-                    should_pause = False
-                # Active-call signal is stronger than peaks: a muted call with
-                # nobody talking still shouldn't idle-pause mid-session.
-                if should_pause and in_discord_call:
-                    should_pause = False
-
-                # Any input at all used to resume an idle pause - so replying
-                # to a Discord message, or reading a wiki in a browser, put
-                # the recording straight back on while the game sat in the
-                # background. Hold the pause until the game you were recording
-                # is genuinely in front again.
-                if (not should_pause and self._auto_paused
-                        and self._auto_pause_reason == "idle"
-                        and game_still_running
-                        and not self._recorded_game_foreground()):
-                    should_pause = True
-                    pause_reason = "idle"
-                    self._log_focus_hold()
+                    gate_open = True
+                # Alt-tab is not a pause. The sticky lock keeps this file on
+                # the game, and Display Capture is hidden so the desktop
+                # cannot show through. Idle and a manual pause are the only
+                # holds, plus a gated session whose stream has ended.
+                should_pause, pause_reason = self._should_auto_pause(
+                    is_idle=is_idle,
+                    is_gated=is_gated,
+                    gate_open=gate_open,
+                    audio_alive=self._audio_keep_alive.active(),
+                    in_discord_call=in_discord_call,
+                )
 
                 # The GUI "Idle" pill reflects whether recording is actually
                 # being held idle, not just the raw local input timer - so it

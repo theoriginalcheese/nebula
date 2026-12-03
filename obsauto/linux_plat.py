@@ -12,6 +12,10 @@ import os
 import tempfile
 import time
 
+class RecycleError(Exception):
+    """The file could not be sent to the Recycle Bin. It is still on disk."""
+
+
 _LOCAL_FSTYPES = {
     "ext2", "ext3", "ext4", "btrfs", "xfs", "zfs", "tmpfs",
     "bcachefs", "f2fs", "overlay", "squashfs",
@@ -102,8 +106,6 @@ def send_to_trash(path, mounts_text=None, trash_root=None):
     has no bin, the path is a directory, or the trash lives on another
     device. There is no copy-then-unlink fallback.
     """
-    from .recycle import RecycleError
-
     if not path or _windows_style(path):
         raise RecycleError(
             "%s is not on a volume with a Recycle Bin - refusing to delete"

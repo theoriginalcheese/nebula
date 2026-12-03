@@ -34,22 +34,76 @@ def _newest_moonlight_log():
         return None
 
 
+def _moonlight_pids():
+    """PIDs named Moonlight.exe. Empty when psutil can't see them."""
+    try:
+        import psutil
+    except ImportError:
+        return []
+    pids = []
+    for proc in psutil.process_iter(["pid", "name"]):
+        try:
+            if (proc.info.get("name") or "").lower() == "moonlight.exe":
+                pids.append(int(proc.info["pid"]))
+        except (psutil.Error, TypeError, ValueError):
+            continue
+    return pids
+
+
 def _moonlight_process_alive():
     """True if a Moonlight.exe process currently exists. False (not None)
     on any failure - this is only used to narrow an existing "live" verdict,
     never to grant one, so failing closed here is the safe direction."""
     try:
-        from . import moonlight
-        return bool(moonlight._moonlight_pids())
+        return bool(_moonlight_pids())
     except Exception:
         return False
 
 
 def _moonlight_window_alive():
-    """True if a Moonlight stream-surface window currently exists."""
+    """True if a Moonlight stream-surface window currently exists.
+
+    Same rule as moonlight._is_stream_window: a title containing
+    " - Moonlight", or a large window that isn't the host list. Kept
+    here so this module does not import the Moonlight controller.
+    """
+    if os.name != "nt":
+        return False
     try:
-        from . import moonlight
-        return bool(moonlight._stream_window_present())
+        import ctypes
+        from ctypes import wintypes
+
+        pids = set(_moonlight_pids())
+        if not pids:
+            return False
+        user32 = ctypes.windll.user32
+        found = []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def _enum(hwnd, _lp):
+            proc_id = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(proc_id))
+            if proc_id.value not in pids or not user32.IsWindow(hwnd):
+                return True
+            length = user32.GetWindowTextLengthW(hwnd)
+            title = ""
+            if length > 0:
+                buf = ctypes.create_unicode_buffer(length + 1)
+                user32.GetWindowTextW(hwnd, buf, length + 1)
+                title = buf.value or ""
+            rect = wintypes.RECT()
+            area = 0
+            if user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                area = max(0, rect.right - rect.left) * max(0, rect.bottom - rect.top)
+            if " - Moonlight" in (title or ""):
+                found.append(hwnd)
+            elif area >= 800 * 600 and title not in (
+                    "", "Moonlight", "Default IME", "MSCTFIME UI"):
+                found.append(hwnd)
+            return True
+
+        user32.EnumWindows(_enum, 0)
+        return bool(found)
     except Exception:
         return False
 

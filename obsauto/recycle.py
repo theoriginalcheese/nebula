@@ -22,6 +22,12 @@ No new dependency: this is pywin32, which is already required.
 
 import os
 
+from .linux_plat import RecycleError as _RecycleError
+
+# Same class linux_plat raises. Assigned here so `from obsauto.recycle
+# import RecycleError` stays the public name, without a second type.
+RecycleError = _RecycleError
+
 try:  # pragma: no cover - present on every machine that runs Nebula
     import win32file
     from win32com.shell import shell, shellcon
@@ -29,10 +35,6 @@ except ImportError:  # pragma: no cover - non-Windows dev box
     win32file = None
     shell = None
     shellcon = None
-
-
-class RecycleError(Exception):
-    """The file could not be sent to the Recycle Bin. It is still on disk."""
 
 
 def recyclable(path):

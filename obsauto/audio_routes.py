@@ -151,12 +151,15 @@ def _is_brave(item):
     return exe == "brave.exe" or name == "brave"
 
 
-def classify(item):
+def classify(item, game_exes=(), hooked_exes=()):
     """``game``, ``mic``, ``discord``, ``music``, ``browser``, ``desktop``,
     ``blocked``, or None.
 
     Only audio source kinds are classified. A window capture of a browser
     is video, and a name that merely contains "edge" is not a browser.
+    ``game_exes`` are games and belong on the game track. ``hooked_exes``
+    are already recorded by Game Capture, so a second process capture of
+    the same exe is muted.
     """
     kind = item.get("kind") or ""
     name = (item.get("name") or "").casefold()
@@ -181,6 +184,10 @@ def classify(item):
         return "music"
     if exe == "discord.exe" or name == "discord":
         return "discord"
+    if exe in hooked_exes:
+        return "blocked"
+    if exe in game_exes:
+        return "game"
     if exe:
         return "music"
     return None
@@ -215,14 +222,14 @@ def _same_tracks(current, wanted):
     return True
 
 
-def plan(inputs, keep_on_mix=False):
+def plan(inputs, keep_on_mix=False, game_exes=(), hooked_exes=()):
     """Changes for sources that already exist. Mute is only set when this
     module owns it: browsers and Desktop Audio stay muted, music stays open.
     Microphone mute belongs to ``mic_policy``.
     """
     actions = []
     for item in inputs or []:
-        category = classify(item)
+        category = classify(item, game_exes, hooked_exes)
         if category is None:
             continue
         action = {"name": item.get("name") or "", "category": category}
@@ -238,6 +245,8 @@ def plan(inputs, keep_on_mix=False):
             # button made the whole mixer look shut.
             action["muted"] = False
         elif category == "music" and muted is True:
+            action["muted"] = False
+        elif category == "game" and muted is True:
             action["muted"] = False
         if len(action) > 2:
             actions.append(action)
@@ -260,17 +269,22 @@ def _window_class(exe):
     return "Chrome_WidgetWin_1"
 
 
-def captures_to_add(inputs, playing, game_exes=()):
+def captures_to_add(inputs, playing, game_exes=(), required=()):
     """Captures for apps that are playing audio and do not already have one.
 
     ``playing`` is executable names from active mixer sessions. An app
     that is open but silent is not in that list, so it is not added.
+    ``required`` is the game being recorded. It is added even when the
+    mixer is empty, because a parked game hook has no other route for
+    its sound.
     """
     have_exe = set()
     have_name = set()
     for item in inputs or []:
+        kind = item.get("kind") or ""
         exe = exe_of(item.get("window") or "").casefold()
-        if exe:
+        # A Game Capture window is not that game's process-audio route.
+        if exe and "wasapi_process_output_capture" in kind:
             have_exe.add(exe)
         have_name.add((item.get("name") or "").casefold())
     skip = {exe.casefold() for exe in game_exes} | set(SKIP_EXES)
@@ -278,6 +292,21 @@ def captures_to_add(inputs, playing, game_exes=()):
     for raw in playing or []:
         exe = (raw or "").casefold()
         if not exe or exe in skip or exe in have_exe:
+            continue
+        name = _source_name(exe)
+        if not name or name.casefold() in have_name:
+            continue
+        found.append({
+            "name": name,
+            "exe": exe,
+            "title": name,
+            "cls": _window_class(exe),
+        })
+        have_exe.add(exe)
+        have_name.add(name.casefold())
+    for raw in required or ():
+        exe = (raw or "").casefold()
+        if not exe or exe in have_exe or exe in SKIP_EXES:
             continue
         name = _source_name(exe)
         if not name or name.casefold() in have_name:
@@ -383,6 +412,7 @@ def _read_inputs(obs):
             "name": name,
             "kind": item.get("inputKind") or "",
             "window": settings.get("window") or "",
+            "capture_mode": settings.get("capture_mode") or "",
             "capture_audio": settings.get("capture_audio"),
             "muted": muted,
             "tracks": tracks,
@@ -431,10 +461,39 @@ def _game_exes(inputs):
     return found
 
 
-def enforce(obs, playing=None):
+def _known_game_exes():
+    """Executable names Nebula already classifies as games."""
+    try:
+        from .paths import APP_DIR
+        with open(os.path.join(APP_DIR, "games.json"), encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return set()
+    return {(name or "").casefold() for name in (data.get("games") or {})}
+
+
+def _hooked_exes(inputs):
+    """Games whose Game Capture hook is actually taking their audio."""
+    found = set()
+    for item in inputs or []:
+        if "game_capture" not in (item.get("kind") or ""):
+            continue
+        if (item.get("capture_mode") or "") == "hotkey":
+            continue
+        if item.get("capture_audio") is not True:
+            continue
+        exe = exe_of(item.get("window") or "").casefold()
+        if exe:
+            found.add(exe)
+    return found
+
+
+def enforce(obs, playing=None, required_exes=()):
     """Create missing captures and apply `plan`. Does not stop the recording.
 
     ``playing`` overrides the mixer list. None reads the live sessions.
+    ``required_exes`` is the game currently being recorded. It gets a
+    process capture on the game track even when Game Capture is parked.
     """
     status = obs.get_record_status() or {}
     mask = _recorded_mask(obs)
@@ -448,11 +507,14 @@ def enforce(obs, playing=None):
         playing = playing_exes()
     scene = _program_scene(obs)
     inputs = _read_inputs(obs)
+    hooked = _hooked_exes(inputs)
+    games = _known_game_exes() | {(exe or "").casefold() for exe in required_exes}
     added = False
-    for spec in captures_to_add(inputs, playing, _game_exes(inputs)):
+    for spec in captures_to_add(
+            inputs, playing, _game_exes(inputs), required_exes):
         if not scene:
             break
-        from .monitor import encode_obs_window_id
+        from .window_id import encode_obs_window_id
         window = encode_obs_window_id(spec["title"], spec["cls"], spec["exe"])
         try:
             obs.create_input(scene, spec["name"], "wasapi_process_output_capture", {
@@ -467,7 +529,7 @@ def enforce(obs, playing=None):
     if added:
         inputs = _read_inputs(obs)
 
-    for action in plan(inputs, keep_on_mix):
+    for action in plan(inputs, keep_on_mix, games - hooked, hooked):
         name = action["name"]
         if action.get("tracks") is not None:
             obs.call("SetInputAudioTracks", {

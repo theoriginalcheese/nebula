@@ -296,13 +296,14 @@ class OBSClient:
     def get_input_list(self):
         return self.call("GetInputList").get("inputs", [])
 
-    def create_input(self, scene_name, input_name, input_kind, input_settings=None):
+    def create_input(self, scene_name, input_name, input_kind, input_settings=None,
+                     scene_item_enabled=True):
         return self.call("CreateInput", {
             "sceneName": scene_name,
             "inputName": input_name,
             "inputKind": input_kind,
             "inputSettings": input_settings or {},
-            "sceneItemEnabled": True,
+            "sceneItemEnabled": bool(scene_item_enabled),
         })
 
     def remove_input(self, input_name):

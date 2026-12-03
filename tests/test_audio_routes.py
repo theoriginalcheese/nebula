@@ -99,6 +99,17 @@ def run():
     }
     check("a name containing edge is not treated as the browser",
           ar.classify(notion) == "music")
+    game_audio = {
+        "name": "Cs2", "kind": "wasapi_process_output_capture",
+        "window": "Counter-Strike 2:SDL_app:cs2.exe", "muted": True,
+        "tracks": ar.track_map((4,)),
+    }
+    game_action = ar.plan([game_audio], False, game_exes={"cs2.exe"})[0]
+    check("a game's own audio is on the game track and opened",
+          tracks_on(game_action) == {1} and game_action.get("muted") is False)
+    required = ar.captures_to_add([game], [], game_exes=set(), required=("cs2.exe",))
+    check("the recorded game is added even when it is silent",
+          [item["exe"] for item in required] == ["cs2.exe"])
     check("a silent video source is not an audio route",
           ar.classify({
               "name": "Brave window", "kind": "window_capture",
