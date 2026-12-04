@@ -772,6 +772,7 @@ class Offloader:
 
     # ---- worker ----
     def _run(self):
+        deferred = set()  # Paths already attempted in this retry round.
         while not self._stop:
             item = None
             with self._lock:
@@ -795,7 +796,8 @@ class Offloader:
                     self._wake.wait()
                 self._wake.clear()
                 continue
-            ok = self._process(item)
+            retry_round_done = item["path"] in deferred
+            ok = not retry_round_done and self._process(item)
             if ok:
                 with self._lock:
                     if self._queue and self._queue[0] is item:
@@ -804,7 +806,15 @@ class Offloader:
                 self._mark_success()
                 self._notify()
             else:
-                # Leave it at the head of the queue and back off before retrying;
+                if not retry_round_done and self._last_root_up and self._root_is_up():
+                    # The share still answers: defer this clip, not its peers.
+                    with self._lock:
+                        self._queue.append(self._queue.pop(0))
+                        self._save_queue()
+                    deferred.add(item["path"])
+                    continue
+                deferred.clear()
+                # Back off for an unreachable share or an exhausted round;
                 # the NAS is probably offline or full. Interruptible, so a fresh
                 # enqueue (or stop) wakes us immediately rather than waiting out
                 # the whole backoff - and short enough that a NAS coming back is
@@ -826,7 +836,8 @@ class Offloader:
                         self._notify()
                         if recovered:
                             self._maybe_auto_scan(reason="nas-back")
-                        break
+                        if recovered or not retry_round_done:
+                            break
 
     def _log_unreachable(self, code):
         """One Activity line while the share is down; again only after recovery."""
@@ -887,15 +898,16 @@ class Offloader:
         try:
             src_hash = self._transfer_to_part(src, part, dest_dir)
         except (OSError, RuntimeError) as exc:
-            self._log(f"[Offload] Copy failed ({os.path.basename(src)}): {exc}")
+            self._log(f"[Offload] Copy failed ({os.path.basename(src)}, hash not run): "
+                      f"{type(exc).__name__}: {exc}")
             self._cleanup(part)
             return False
 
         if not src_hash:
             src_hash = self._hash(src)
-        dest_hash = self._hash_dest(part)
+        dest_hash, verify = self._hash_dest(part)
         if not src_hash or src_hash != dest_hash:
-            self._log(f"[Offload] CHECKSUM MISMATCH for {os.path.basename(src)} - "
+            self._log(f"[Offload] CHECKSUM MISMATCH ({verify}) for {os.path.basename(src)} - "
                       "kept local, will retry.")
             self._cleanup(part)
             return False
@@ -914,7 +926,7 @@ class Offloader:
             self._cleanup(part)
             return False
         engine = "TeraCopy" if self._use_teracopy() else "built-in"
-        verify = "SSH" if self._ssh_host() and self._unix_root() else "local"
+
         self._log(f"[Offload] Verified on NAS via {engine}/{verify}: "
                   f"{os.path.basename(src)} -> {dest_dir}")
         return self._finalize(src, dest, game=game_folder, sha256=src_hash)
@@ -1026,10 +1038,10 @@ class Offloader:
         if unix:
             remote = self._ssh_sha256(unix)
             if remote:
-                return remote
+                return remote, "SSH"
             self._log("[Offload] SSH verify unavailable — falling back to "
                       "hash over the mapped path.")
-        return self._hash(path)
+        return self._hash(path), "SMB fallback" if unix else "mapped path"
 
     def _ssh_sha256(self, unix_path):
         """Run ``sha256sum`` on the NAS. Direct SSH only (no jump host)."""
@@ -1078,7 +1090,7 @@ class Offloader:
         except OSError:
             return False
         # Prefer SSH for the destination side when configured.
-        hb = self._hash_dest(b)
+        hb, _ = self._hash_dest(b)
         ha = self._hash(a)
         return bool(ha and hb and ha == hb)
 

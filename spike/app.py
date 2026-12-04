@@ -394,6 +394,8 @@ class Api:
         self._clips_root = ""
         self._clip_durations = {}
         self._thumb_data_cache = {}
+        self._thumbs_added = 0
+        self._clips_dirty = True
         self._thumb_scan_busy = False
         self._clips_scan_busy = False
         self._clips_scanned_at = 0.0
@@ -790,7 +792,13 @@ class Api:
     def _offload_status(self):
         if not self._host:
             return None
-        return self._swr_get("offload_status", self._host.offload_status)
+        status = self._swr_get("offload_status", self._host.offload_status)
+        if status and status.get("pending") is not None:
+            pending = status["pending"]
+            if pending < getattr(self, "_clips_pending", pending):
+                self._clips_dirty = True
+            self._clips_pending = pending
+        return status
 
     def _snapshot_games(self):
         return self._swr_get("games", self._build_games)
@@ -807,14 +815,28 @@ class Api:
         self._seed_clips_from_index()
         self._ensure_clips_scan()
         cache = self._clips_cache
-        fingerprint = (
-            id(cache), len(cache) if cache is not None else -1,
-            self._clips_error is None, self._clips_root,
-            bool(getattr(self, "_clips_backfill_busy", False)),
-            self._nas_up_hint(), len(self._clip_durations),
-            len(self._thumb_data_cache),
-        )
-        return self._memo_get("clips_panel", self._clips_panel, fingerprint)
+        revision, thumbs_revision = self._clips_revisions(cache)
+        fingerprint = (revision, self._nas_up_hint(),
+                       bool(getattr(self, "_clips_backfill_busy", False)))
+        meta = self._memo_get("clips_panel", lambda: self._build_clips_panel(cache, False),
+                              fingerprint)
+        return dict(meta, rows="deferred", revision=revision, thumbs_revision=thumbs_revision)
+
+    def _clips_revisions(self, cache):
+        # NAS up/down has to move the revision too. Row badges are restamped
+        # only when the Clips pane fetches rows, and that fetch waits on this.
+        online = bool(ClipCatalog.online_from_reachability(self._nas_up_hint()))
+        key = (len(cache) if cache is not None else -1, self._clips_error,
+               self._clips_root or self.cfg.get("recording_root"), online)
+        if (cache is not getattr(self, "_revision_cache", None)
+                or key != getattr(self, "_revision_key", None)):
+            self._revision_cache = cache
+            self._revision_key = key
+            self._clips_revision = getattr(self, "_clips_revision", 0) + 1
+        return self._clips_revision, len(self._thumb_data_cache) + getattr(self, "_thumbs_added", 0)
+
+    def clips_rows(self):
+        return self._clips_panel()
 
     def snapshot(self):
         """UI payload. Each section is isolated so one hang/fault cannot blank the rest."""
@@ -862,7 +884,8 @@ class Api:
                 }),
                 "clips_panel": part("clips_panel", self._snapshot_clips_panel, {
                     "scanning": False, "indexing": False, "root": "",
-                    "error": None, "clips": [], "games": [],
+                    "error": None, "clips": [], "games": [], "rows": "deferred",
+                    "revision": 0, "thumbs_revision": 0,
                     "summary": {"count": 0, "total_bytes": 0, "total_label": ""},
                     "min_clip_note": "", "ffmpeg": False,
                 }),
@@ -950,6 +973,10 @@ class Api:
             readouts = self._host.hero_readouts()
             meta = self._host.obs_meta()
 
+        recording = state in ("recording", "paused")
+        if getattr(self, "_clips_recording", False) and not recording:
+            self._clips_dirty = True
+        self._clips_recording = recording
         hero_key = "watching" if state in ("idle", "monitoring_paused") else state
         spec = dv.HERO_STATES.get(hero_key, dv.HERO_STATES["disconnected"])
         idle = int(self.cfg.get("idle_timeout_seconds") or 4)
@@ -1755,6 +1782,7 @@ class Api:
         def work():
             try:
                 box["result"] = offloader.sync_now(root)
+                self._clips_dirty = True
                 if self._host:
                     try:
                         self._host.on_offload_state(
@@ -2508,7 +2536,8 @@ class Api:
                 try:
                     app_dir = self._clip_catalog._app_dir
                     if app_dir and not thumbs.have_poster(app_dir, rel):
-                        thumbs.extract_poster(app_dir, rel, path)
+                        if thumbs.extract_poster(app_dir, rel, path):
+                            self._thumbs_added += 1
                 except Exception:
                     pass
             finally:
@@ -3070,20 +3099,26 @@ class Api:
         """Background scan — never block snapshot()."""
         self._seed_clips_from_index()
         if self._clips_scan_busy:
+            if force:
+                self._clips_dirty = True
             return
         age = time.time() - self._clips_scanned_at
-        if not force and self._clips_cache is not None and age < 30:
+        if not force and not getattr(self, "_clips_dirty", True) and age < 300:
             # Still allow a quiet NAS reconcile in the background.
             self._schedule_nas_backfill(force=False)
             return
         self._clips_scan_busy = True
+        # An invalidation during this scan replaces its token with True.
+        scan_token = self._clips_dirty = object()
 
         def worker():
             try:
                 self._scan_clips(force=force)
+                if self._clips_dirty is scan_token:
+                    self._clips_dirty = False
             finally:
-                self._clips_scan_busy = False
                 self._clips_scanned_at = time.time()
+                self._clips_scan_busy = False
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -3219,7 +3254,8 @@ class Api:
                             self._clip_durations[path] = seconds
                     if not thumbs.have_frames(root_dir, path):
                         dur = self._clip_durations.get(path)
-                        thumbs.extract(root_dir, path, duration=dur)
+                        if thumbs.extract(root_dir, path, duration=dur):
+                            self._thumbs_added += 1
             finally:
                 self._thumb_scan_busy = False
 
@@ -3237,27 +3273,29 @@ class Api:
         candidates = []
         for c in clips:
             loc = c.get("location") or "local"
-            if loc == "local":
+            if loc == "local" or c.get("availability") == "offline":
                 continue
             rel = c.get("rel") or ""
-            if not rel or thumbs.have_poster(app_dir, rel):
+            if not rel:
                 continue
             src = ""
             if loc == "cached":
-                src = c.get("path") or self._clip_catalog.cached_file(rel) or ""
-            if not src:
-                src = c.get("nas_path") or ""
-            if not src or not os.path.isfile(src):
+                src = c.get("path") or self._clip_catalog.cache_path(rel)
+            src = src or c.get("nas_path")
+            if src:
+                candidates.append((c.get("mtime", 0), rel, src))
+        newest = []
+        probes = 0
+        for _, rel, src in sorted(candidates, key=lambda item: item[0], reverse=True):
+            if thumbs.have_poster(app_dir, rel):
                 continue
-            candidates.append((rel, src))
-        if not candidates:
+            probes += 1
+            if os.path.isfile(src):
+                newest.append((rel, src))
+            if len(newest) == 8 or probes == 24:
+                break
+        if not newest:
             return
-        newest = sorted(
-            candidates,
-            key=lambda pair: -(
-                next((c["mtime"] for c in clips if c.get("rel") == pair[0]), 0)
-            ),
-        )[:8]
         self._poster_scan_busy = True
 
         def worker():
@@ -3271,7 +3309,8 @@ class Api:
                         if seconds:
                             self._clip_durations[src] = seconds
                             self._clip_durations[rel] = seconds
-                    thumbs.extract_poster(app_dir, rel, src, duration=seconds)
+                    if thumbs.extract_poster(app_dir, rel, src, duration=seconds):
+                        self._thumbs_added += 1
             finally:
                 self._poster_scan_busy = False
 
@@ -3280,13 +3319,19 @@ class Api:
     def _clips_panel(self):
         self._seed_clips_from_index()
         self._ensure_clips_scan()
+        cache = self._clips_cache
+        revision, thumbs_revision = self._clips_revisions(cache)
+        panel = self._build_clips_panel(cache, True)
+        return dict(panel, revision=revision, thumbs_revision=thumbs_revision)
+
+    def _build_clips_panel(self, cache, include_rows):
         min_clip = int(self.cfg.get("min_clip_seconds") or 10)
         note = (
             "Clips under min_clip_seconds (%ds) are deleted automatically "
             "and never listed here." % min_clip)
         root = self._clips_root or self.cfg.get("recording_root") or ""
         indexing = bool(getattr(self, "_clips_backfill_busy", False))
-        if self._clips_cache is None:
+        if cache is None:
             return {
                 "scanning": True,
                 "indexing": indexing,
@@ -3318,17 +3363,17 @@ class Api:
         # Seed often runs before Offloader attaches and only sees a dead Z:
         # mapping. When any live root (or Offloader) says online, restamp
         # Offline badges without waiting for the 30s rescan timer.
-        if self._clips_cache:
-            for c in self._clips_cache:
+        if include_rows and cache:
+            for c in cache:
                 if c.get("location") != "remote":
                     continue
                 c["availability"] = "online" if nas_online else "offline"
 
-        ranked = sorted(self._clips_cache, key=lambda c: -c.get("mtime", 0))
+        ranked = sorted(cache, key=lambda c: -c.get("mtime", 0))
         capped = ranked[: self.CLIP_LIST_CAP]
         clips = []
         app_dir = getattr(self._clip_catalog, "_app_dir", None)
-        for raw in capped:
+        for raw in capped if include_rows else ():
             path = raw.get("path") or ""
             loc = raw.get("location") or "local"
             rel = raw["rel"]
@@ -3418,7 +3463,7 @@ class Api:
             },
             "min_clip_note": note,
             "ffmpeg": thumbs.available(),
-            "capped": len(self._clips_cache) > self.CLIP_LIST_CAP,
+            "capped": len(cache) > self.CLIP_LIST_CAP,
             "cap": self.CLIP_LIST_CAP,
             "nas_online": nas_online,
             "nas_configured": bool(nas_root),

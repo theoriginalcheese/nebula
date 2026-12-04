@@ -488,14 +488,14 @@ def _hooked_exes(inputs):
     return found
 
 
-def enforce(obs, playing=None, required_exes=()):
+def enforce(obs, playing=None, required_exes=(), record_status=None):
     """Create missing captures and apply `plan`. Does not stop the recording.
 
     ``playing`` overrides the mixer list. None reads the live sessions.
     ``required_exes`` is the game currently being recorded. It gets a
     process capture on the game track even when Game Capture is parked.
     """
-    status = obs.get_record_status() or {}
+    status = record_status if isinstance(record_status, dict) else obs.get_record_status() or {}
     mask = _recorded_mask(obs)
     keep_on_mix = _note_recording(bool(status.get("outputActive")), mask)
     notes = []

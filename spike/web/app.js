@@ -1943,8 +1943,27 @@ function pollClipFetch(rel, playBtn) {
   }, POLL_MS);
 }
 
+let fullClipsPanel = null;
+let clipsRowsPending = false;
+
+function sameClipsRevision(a, b) {
+  return a && b && a.revision === b.revision && a.thumbs_revision === b.thumbs_revision;
+}
+
 function renderClips(d) {
-  const cp = d.clips_panel || {};
+  if (currentPane !== "clips") return;
+  const light = d.clips_panel || {};
+  let cp = light;
+  if (light.rows === "deferred") {
+    if (!clipsRowsPending && !sameClipsRevision(light, fullClipsPanel)) {
+      clipsRowsPending = true;
+      window.pywebview.api.clips_rows().then(panel => {
+        fullClipsPanel = panel;
+        if (lastSnapshot && currentPane === "clips") renderClips(lastSnapshot);
+      }).catch(e => fail("clips", e)).finally(() => { clipsRowsPending = false; });
+    }
+    cp = { ...light, clips: fullClipsPanel ? fullClipsPanel.clips : [] };
+  }
   const rows = $("rows");
   const foot = $("clips-foot");
   if (!rows) return;
@@ -1992,6 +2011,15 @@ function renderClips(d) {
   const all = cp.clips || [];
   const filtered = filterClips(all);
   if (!filtered.length) {
+    // Rows are fetched after the light snapshot. Until they land, a library
+    // that has clips must not paint as an empty search.
+    if (!all.length && light.rows === "deferred" && (light.summary || {}).count) {
+      rows.innerHTML = `<div class="empty clips-empty clips-empty-rich">
+        <div class="clips-empty-title">Scanning…</div>
+        <div class="clips-empty-body">Checking your clips folder.</div>
+      </div>`;
+      return;
+    }
     if (!all.length && (cp.empty_title || cp.empty_body)) {
       rows.innerHTML = `<div class="empty clips-empty clips-empty-rich" data-kind="${esc(cp.empty_kind || "")}">
         <div class="clips-empty-title">${esc(cp.empty_title || "No clips yet")}</div>

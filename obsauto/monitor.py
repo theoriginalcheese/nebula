@@ -1530,7 +1530,7 @@ class Monitor:
         self._was_disconnected = not connected
         self.on_connection_change(bool(connected))
 
-    def _enforce_mic_policy(self, call_state):
+    def _enforce_mic_policy(self, call_state, record_status=None):
         """Point mics off the AirPods and mute them during ZZZ off-call.
 
         Read-only towards the recording: device and mute only. A failure
@@ -1543,7 +1543,7 @@ class Monitor:
         display = target[2] if target else ""
         try:
             notes = mic_policy.enforce(
-                self.obs, basename, display, call_state)
+                self.obs, basename, display, call_state, record_status=record_status)
         except Exception as exc:
             error = str(exc)
             now = time.monotonic()
@@ -1610,7 +1610,7 @@ class Monitor:
         if exe_path:
             self._retarget_game_capture(exe_path)
 
-    def _enforce_audio_routes(self):
+    def _enforce_audio_routes(self, record_status=None):
         """Split game, mic, Discord and music onto their own tracks.
 
         Does not start or stop the recording. A failure is logged at most
@@ -1622,7 +1622,8 @@ class Monitor:
         if self._recording_target:
             required = (self._recording_target[1],)
         try:
-            notes = audio_routes.enforce(self.obs, required_exes=required)
+            notes = audio_routes.enforce(self.obs, required_exes=required,
+                                         record_status=record_status)
         except Exception as exc:
             error = str(exc)
             now = time.monotonic()
@@ -1726,14 +1727,18 @@ class Monitor:
                                 self.obs, log=self.log)
                         except Exception as exc:
                             self.log("[OBS] Layout was not applied: %s" % exc)
-                    self._enforce_mic_policy(call_state)
+                    try:
+                        record_status = self.obs.get_record_status() or {}
+                    except OBSError:
+                        record_status = {}
+                    self._enforce_mic_policy(call_state, record_status)
                     self._follow_recorded_game()
-                    self._enforce_audio_routes()
+                    self._enforce_audio_routes(record_status)
                     # Manual Stop goes straight to OBS and never passes
                     # _stop_current_recording, so the scene has to be put
                     # back from here. Hide is idempotent once it has run.
                     if (self._recording_target is not None
-                            and self._output_active()):
+                            and record_status.get("outputActive")):
                         self._hide_display_capture()
                     elif self._recording_target is None:
                         self._show_desktop_camera()

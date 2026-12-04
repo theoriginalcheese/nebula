@@ -305,7 +305,7 @@ def _normalise_devices(items):
 
 
 def enforce(obs, game_basename, game_name, call_state,
-            default_capture_name=_UNSET):
+            default_capture_name=_UNSET, record_status=None):
     """Read the mic sources and apply `plan`. Returns log lines for changes.
 
     ``call_state`` is "yes", "no", or "unknown" (a bool is accepted).
@@ -316,15 +316,22 @@ def enforce(obs, game_basename, game_name, call_state,
     names = _mic_inputs(obs)
     mics = []
     devices_by_input = {}
+    cache = getattr(obs, "_mic_device_cache", None)
+    if cache is None:
+        cache = obs._mic_device_cache = {}
+    now = time.monotonic()
     for name in names:
         settings = obs.call("GetInputSettings", {"inputName": name}) or {}
         raw = (settings.get("inputSettings") or {}).get("device_id") or ""
         mute = obs.call("GetInputMute", {"inputName": name}) or {}
-        props = obs.call("GetInputPropertiesListPropertyItems", {
-            "inputName": name,
-            "propertyName": "device_id",
-        }) or {}
-        devices_by_input[name] = _normalise_devices(props.get("propertyItems"))
+        until, devices = cache.get(name, (0, []))
+        if now >= until or not any(item["value"] == raw for item in devices):
+            props = obs.call("GetInputPropertiesListPropertyItems", {
+                "inputName": name, "propertyName": "device_id",
+            }) or {}
+            devices = _normalise_devices(props.get("propertyItems"))
+            cache[name] = (now + 30, devices)
+        devices_by_input[name] = devices
         mics.append({
             "name": name,
             "device_id": raw,
@@ -332,7 +339,7 @@ def enforce(obs, game_basename, game_name, call_state,
         })
     recording = False
     try:
-        status = obs.get_record_status() or {}
+        status = record_status if isinstance(record_status, dict) else obs.get_record_status() or {}
         recording = bool(status.get("outputActive"))
     except Exception:
         recording = False
