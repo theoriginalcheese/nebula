@@ -857,12 +857,41 @@ def test_shell_on_disk():
     check("canvas is the background", 'id="bg"' in html and "dial-bg.js" in html)
     page = open(os.path.join(root, "spike", "web", "dial.js"), encoding="utf-8").read()
     check("a click runs the row", "api.choose" in page)
+    check("ready waits until the method exists",
+          'typeof api.ready === "function"' in page)
     check("hover moves the highlight", "api.point" in page)
     check("reduced motion pauses", "animation-play-state: paused" in css)
     check("rows are in with the panel", "--row-d0" not in css)
     js = open(os.path.join(root, "spike", "web", "dial-bg.js"), encoding="utf-8").read()
     for key in ("trail", "twin", "twinTR", "hpatches", "hrose", "hdusk"):
         check("pool key %s is in the painter" % key, key in js)
+
+
+def test_opaque_menu_accepts_zero_without_the_bridge():
+    import threading
+    from spike.host import NebulaHost
+
+    class Dial:
+        def __init__(self):
+            self._showing = True
+            self._closing = False
+            self._opacity = 1.0
+            self._ready = threading.Event()
+
+    class Wins:
+        def __init__(self):
+            self.dial = Dial()
+
+    host = type("Host", (), {"_windows": Wins()})()
+    check("an opaque menu accepts 0 before the page bridge",
+          NebulaHost._dial_menu_visible(host) is True)
+    host._windows.dial._opacity = 0.2
+    check("a transparent open still ignores 0",
+          NebulaHost._dial_menu_visible(host) is False)
+    host._windows.dial._opacity = 1.0
+    host._windows.dial._closing = True
+    check("a menu that is leaving ignores 0",
+          NebulaHost._dial_menu_visible(host) is False)
 
 
 def test_painter_holds_up():
@@ -894,6 +923,7 @@ def main():
     test_close_beats_a_late_reveal()
     test_activate_still_closes()
     test_zero_does_not_run_until_the_menu_is_visible()
+    test_opaque_menu_accepts_zero_without_the_bridge()
     test_stalled_open_shows_the_menu()
     test_stalled_close_hides_the_menu()
     test_close_before_ready_does_not_sleep()

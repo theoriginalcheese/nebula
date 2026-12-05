@@ -950,20 +950,23 @@ function buildBackdrop(bg, seed) {
   }
 }
 
-/* --- pointer spotlight + window lean ----------------------------------- */
+/* --- pointer spotlight ------------------------------------------------- */
 
 function ensureSpots() {
   document.querySelectorAll(".card, .tile").forEach((el) => {
-    if (!el.querySelector(":scope > .spot")) {
+    // Inside the frosted core, above the blur. A spot behind the core is
+    // part of what backdrop-filter samples, so moving it re-blurs the card
+    // on every pointer event and the transparent WebView flashes.
+    const host = el.querySelector(":scope > .card-core, :scope > .tile-core") || el;
+    if (!host.querySelector(":scope > .spot")) {
       const s = document.createElement("div");
       s.className = "spot";
-      el.prepend(s);
+      host.prepend(s);
     }
   });
 }
 
-function wirePointer(leanPx) {
-  const backdrop = document.querySelector(".backdrop");
+function wirePointer(_leanPx) {
   let raf = 0, px = 0, py = 0, lit = null;
 
   document.addEventListener("pointermove", (e) => {
@@ -978,18 +981,14 @@ function wirePointer(leanPx) {
     if (raf) return;
     raf = requestAnimationFrame(() => {
       raf = 0;
-      if (lit) {
-        const spot = lit.querySelector(":scope > .spot");
-        const r = lit.getBoundingClientRect();
-        if (spot) {
-          spot.style.transform =
-            `translate3d(${(px - r.left).toFixed(1)}px, ${(py - r.top).toFixed(1)}px, 0)`;
-        }
+      if (!lit) return;
+      const spot = lit.querySelector(".spot");
+      if (spot) {
+        const box = spot.offsetParent || lit;
+        const r = box.getBoundingClientRect();
+        spot.style.transform =
+          `translate3d(${(px - r.left).toFixed(1)}px, ${(py - r.top).toFixed(1)}px, 0)`;
       }
-      const cx = (px / window.innerWidth - 0.5) * -2;
-      const cy = (py / window.innerHeight - 0.5) * -2;
-      backdrop.style.transform =
-        `translate3d(${(cx * leanPx).toFixed(2)}px, ${(cy * leanPx).toFixed(2)}px, 0)`;
     });
   });
 
@@ -3470,6 +3469,13 @@ function setQuiet(on) {
   document.documentElement.classList.toggle("quiet", !!on);
 }
 window.setQuiet = setQuiet;
+
+/* Dragging the HWND with a live backdrop-filter makes WebView2 flash the
+   page clear. The host sets this for the duration of the move. */
+function setMoving(on) {
+  document.documentElement.classList.toggle("moving", !!on);
+}
+window.setMoving = setMoving;
 
 /* --- wiring ------------------------------------------------------------ */
 

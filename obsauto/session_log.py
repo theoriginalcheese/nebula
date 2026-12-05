@@ -200,6 +200,20 @@ def day_start(when=None):
     return time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0, 0, 0, -1))
 
 
+def _stop_duration(row):
+    """Elapsed seconds, or None if the field cannot describe an OBS take."""
+    try:
+        duration = float(row["duration"])
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+    # No real OBS take began before 2012. An epoch stored as elapsed time
+    # would put its start around 1970. Keep relative-time event streams valid.
+    obs_epoch = 1325376000  # 2012-01-01 UTC
+    stop = row["ts"]
+    earliest = obs_epoch if stop >= obs_epoch else 0
+    return duration if 0 <= duration <= stop - earliest else None
+
+
 def spans(rows=None, now=None):
     """Fold the event stream into recording spans - the ribbon's whole model.
 
@@ -232,7 +246,7 @@ def spans(rows=None, now=None):
             # closing here made the ribbon end the session at the replay and
             # then count the same time again when the recording actually stopped.
             if current is None:
-                duration = float(row.get("duration") or 0)
+                duration = _stop_duration(row) or 0.0
                 out.append({"game": row.get("game") or "Unknown",
                             "start": ts - duration, "end": ts, "live": False,
                             "gaps": [], "marks": [], "path": row.get("path"),
@@ -240,7 +254,7 @@ def spans(rows=None, now=None):
             continue
         elif kind == "rec_stop":
             if current is None:
-                duration = float(row.get("duration") or 0)
+                duration = _stop_duration(row) or 0.0
                 current = {"game": row.get("game") or "Unknown",
                            "start": ts - duration, "end": None, "live": True,
                            "gaps": [], "marks": [], "path": None, "size": None,
@@ -307,7 +321,7 @@ def summarise(span_list):
             "marks": sum(len(s["marks"]) for s in span_list)}
 
 
-def _stop_seconds_today(row, prior_start, span_list):
+def _stop_seconds_today(row, duration, span_list, window_start):
     """Seconds of a finished take that belong on today's Recorded tile.
 
     ``duration`` is the whole take. When the ``rec_start`` is already inside
@@ -316,10 +330,6 @@ def _stop_seconds_today(row, prior_start, span_list):
     ``duration`` raw counts yesterday's writing as today's — the tile then
     jumps the moment an overnight recording stops.
     """
-    duration = float(row.get("duration") or 0)
-    window_start = day_start()
-    if prior_start is not None and prior_start >= window_start:
-        return duration
     stop_ts = float(row.get("ts") or 0)
     if stop_ts <= window_start:
         return 0.0
@@ -333,12 +343,15 @@ def _stop_seconds_today(row, prior_start, span_list):
             break
         if match is None and abs(float(span.get("end") or 0) - stop_ts) < 1.0:
             match = span
-    if match is None or float(match.get("start") or 0) >= window_start:
+    if match is None:
+        return 0.0
+    if duration is not None and match["start"] >= window_start:
         # Began today (or we cannot find a span). The logged duration is
         # the figure the tile already used; a second rec_stop for the same
         # path often carries it, and that stop no longer has `started` set.
         return duration
-    return span_recorded_seconds(match, window=(window_start, stop_ts))
+    seconds = span_recorded_seconds(match, window=(window_start, stop_ts))
+    return seconds if duration is None else min(duration, seconds)
 
 
 def today():
@@ -364,11 +377,12 @@ def today():
     span_cache = []
 
     def seconds_for(row, prior_start):
-        if prior_start is not None and prior_start >= day_start():
-            return float(row.get("duration") or 0)
+        duration = _stop_duration(row)
+        if duration is not None and prior_start is not None and prior_start >= since:
+            return duration
         if not span_cache:
             span_cache.append(spans())
-        return _stop_seconds_today(row, prior_start, span_cache[0])
+        return _stop_seconds_today(row, duration, span_cache[0], since)
 
     def _replay_inside_take(row):
         """True when this replay save sits inside a recording, not on its own.

@@ -15,11 +15,18 @@ pulled in by pycaw for AudioKeepAlive.
 Honesty rule: return False when Discord is not running, when UIA/title probes
 fail, or when nothing matches. Never invent a call from "Discord is open" or
 from WASAPI peaks alone (YouTube-in-Discord would false-positive).
+
+The voice label's ``CurrentName`` is blank on current Discord builds. The
+name lives on the UIA Name property (30005), so that is what the walk reads.
+A null child pointer from comtypes is not ``None``; treating it as a real
+node aborts the walk as "unknown" and the recording is then allowed to stop
+in the middle of a call.
 """
 
 from __future__ import annotations
 
 import ctypes
+import threading
 import time
 try:
     from ctypes import wintypes
@@ -81,15 +88,32 @@ _VOICE_TITLE_HINTS = (
     "in a call",
 )
 
-# Walking Discord's Electron tree every poll is expensive (~100ms+). Cache.
+# Walking Discord's Electron tree is expensive. The monitor reads the cache
+# and a background refresh fills it, so a poll tick never waits on the tree.
 _CACHE_TTL_S = 2.0
+# One failed look must not forget a clean yes/no. Unknown is "could not
+# tell", and treating it as "no" would stop a recording mid-call.
+_CLEAN_HOLD_S = 15.0
 _cache_until = 0.0
 _cache_state = "unknown"
+_clean_until = 0.0
+_refreshing = False
+_refresh_lock = threading.Lock()
+# Bumped at the start of every look. A slow look that finishes after a
+# newer one must not overwrite it.
+_probe_gen = 0
 
-# Depth/breadth caps so a hung a11y tree can't stall the monitor loop.
-_MAX_DEPTH = 18
+# UIA Name property. CurrentName is blank on the voice-status element.
+_UIA_NAME_PROPERTY = 30005
+
+# Depth/breadth caps so a hung a11y tree can't stall the refresh.
+_MAX_DEPTH = 30
 _MAX_NODES = 2500
-_MAX_HITS_SHORTCIRCUIT = 1
+
+_DISCORD_EXES = frozenset({"discord.exe", "discordptb.exe", "discordcanary.exe"})
+# The Electron client window. Closing Discord to the tray hides this
+# window; it does not minimise it, and the call stays up.
+_CLIENT_CLASS = "Chrome_WidgetWin_1"
 
 
 def _discord_pids():
@@ -100,7 +124,7 @@ def _discord_pids():
     try:
         for proc in psutil_mod.process_iter(["name", "pid"]):
             name = (proc.info.get("name") or "").lower()
-            if name == "discord.exe":
+            if name in _DISCORD_EXES:
                 out.add(proc.info["pid"])
     except Exception:
         return set()
@@ -108,31 +132,44 @@ def _discord_pids():
 
 
 def _discord_hwnds(pids):
-    """Visible top-level Discord HWNDs with their titles."""
+    """Discord client windows and their titles.
+
+    Only the Electron client window counts. Overlay traps, IME popups and
+    empty helper HWNDs are not a call signal. A visible client window wins.
+    Closing Discord to the tray hides that window rather than minimising
+    it, so a hidden client window is used when nothing is on screen.
+    """
     if not pids:
         return []
     user32 = ctypes.windll.user32
-    found = []
+    visible = []
+    hidden = []
     EnumWindowsProc = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
 
     def cb(hwnd, _lparam):
-        if not user32.IsWindowVisible(hwnd):
-            return True
         pid = wintypes.DWORD()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         if pid.value not in pids:
             return True
+        cls = ctypes.create_unicode_buffer(256)
+        user32.GetClassNameW(hwnd, cls, 256)
+        if cls.value != _CLIENT_CLASS:
+            return True
         length = user32.GetWindowTextLengthW(hwnd)
         buf = ctypes.create_unicode_buffer(length + 1)
         user32.GetWindowTextW(hwnd, buf, length + 1)
-        found.append((int(hwnd), buf.value or ""))
+        row = (int(hwnd), buf.value or "")
+        if user32.IsWindowVisible(hwnd):
+            visible.append(row)
+        else:
+            hidden.append(row)
         return True
 
     try:
         user32.EnumWindows(EnumWindowsProc(cb), 0)
     except Exception:
         return []
-    return found
+    return visible or hidden
 
 
 def _title_says_call(title):
@@ -143,6 +180,41 @@ def _title_says_call(title):
 def _name_says_call(name):
     low = (name or "").lower()
     return any(h in low for h in _VOICE_NAME_HINTS)
+
+
+def _pointer_alive(element):
+    """False for a missing element and for comtypes' null COM pointer.
+
+    ``GetFirstChildElement`` / ``GetNextSiblingElement`` return a pointer
+    object when there is no sibling. That object is not ``None``, and
+    walking it throws. The old walk treated the throw as "unknown" and
+    gave up before it reached "Voice Connected".
+    """
+    if element is None:
+        return False
+    try:
+        return bool(ctypes.cast(element, ctypes.c_void_p).value)
+    except Exception:
+        return False
+
+
+def _element_name(element):
+    """The accessible name. The Name property, then ``CurrentName``.
+
+    On the voice-status element ``CurrentName`` is blank while property
+    30005 still says "Voice Connected". Reading only ``CurrentName`` misses
+    a live call.
+    """
+    try:
+        value = element.GetCurrentPropertyValue(_UIA_NAME_PROPERTY)
+    except Exception:
+        value = None
+    if not value:
+        try:
+            value = element.CurrentName
+        except Exception:
+            return ""
+    return value or ""
 
 
 def _uia_call_state(hwnds):
@@ -176,27 +248,28 @@ def _uia_call_state(hwnds):
         if depth > _MAX_DEPTH or nodes >= _MAX_NODES:
             return "unknown"
         nodes += 1
-        try:
-            name = element.CurrentName or ""
-        except Exception:
-            name = ""
-        if _name_says_call(name):
+        if _name_says_call(_element_name(element)):
             return "yes"
         try:
             child = walker.GetFirstChildElement(element)
         except Exception:
+            # This node's children could not be read. Callers still walk
+            # its siblings, so one bad branch does not hide the voice label.
             return "unknown"
-        while child is not None:
+        incomplete = False
+        while _pointer_alive(child):
             found = walk(child, depth + 1)
-            if found != "no":
-                return found
+            if found == "yes":
+                return "yes"
+            if found == "unknown":
+                incomplete = True
             if nodes >= _MAX_NODES:
                 return "unknown"
             try:
                 child = walker.GetNextSiblingElement(child)
             except Exception:
                 return "unknown"
-        return "no"
+        return "unknown" if incomplete else "no"
 
     saw_clean = False
     saw_unknown = False
@@ -244,26 +317,88 @@ def _probe_call_state():
     return _uia_call_state(hwnds)
 
 
+def _begin_probe():
+    """Claim a generation. A newer look invalidates an older one's result."""
+    global _probe_gen
+    with _refresh_lock:
+        _probe_gen += 1
+        return _probe_gen
+
+
+def _remember(state, gen):
+    """Store a probe result. A failed or stale look keeps a newer answer."""
+    global _cache_until, _cache_state, _clean_until
+    if state not in ("yes", "no", "unknown"):
+        state = "unknown"
+    now = time.time()
+    with _refresh_lock:
+        if gen != _probe_gen:
+            return _cache_state
+        if (state == "unknown" and _cache_state in ("yes", "no")
+                and now < _clean_until):
+            _cache_until = now + _CACHE_TTL_S
+            return _cache_state
+        _cache_state = state
+        _cache_until = now + _CACHE_TTL_S
+        if state in ("yes", "no"):
+            _clean_until = now + _CLEAN_HOLD_S
+        return _cache_state
+
+
+def _refresh_worker():
+    global _refreshing
+    gen = _begin_probe()
+    try:
+        try:
+            state = _probe_call_state()
+        except Exception:
+            state = "unknown"
+        _remember(state, gen)
+    finally:
+        with _refresh_lock:
+            _refreshing = False
+
+
 def discord_call_state(force=False):
     """"yes" when a call is showing, "no" when Discord is absent or a full
     look found nothing, "unknown" when the probe could not finish.
+
+    The first look runs inline. Later looks refresh on a background thread
+    so the monitor poll does not wait on Discord's accessibility tree.
+    A stale clean answer is kept until that refresh lands.
 
     Mute decisions must use this. ``discord_voice_active`` collapses
     "unknown" and "no" into False, which is right for "don't hold the
     recording" and wrong for "mute the mic".
     """
-    global _cache_until, _cache_state
-    now = time.time()
-    if not force and now < _cache_until:
-        return _cache_state
-    try:
-        state = _probe_call_state()
-    except Exception:
-        state = "unknown"
-    if state not in ("yes", "no", "unknown"):
-        state = "unknown"
-    _cache_state = state
-    _cache_until = now + _CACHE_TTL_S
+    global _refreshing
+    with _refresh_lock:
+        until = _cache_until
+        state = _cache_state
+        refreshing = _refreshing
+    if force or until == 0.0:
+        gen = _begin_probe()
+        try:
+            probed = _probe_call_state()
+        except Exception:
+            probed = "unknown"
+        return _remember(probed, gen)
+    if time.time() < until:
+        return state
+    if not refreshing:
+        start = False
+        with _refresh_lock:
+            if not _refreshing:
+                _refreshing = True
+                start = True
+        if start:
+            try:
+                threading.Thread(
+                    target=_refresh_worker, name="discord-call", daemon=True,
+                ).start()
+            except Exception:
+                with _refresh_lock:
+                    _refreshing = False
     return state
 
 
@@ -279,6 +414,8 @@ def discord_voice_active(force=False):
 
 def _reset_cache_for_tests():
     """Test helper — clear the TTL cache between cases."""
-    global _cache_until, _cache_state
-    _cache_until = 0.0
-    _cache_state = "unknown"
+    global _cache_until, _cache_state, _clean_until
+    with _refresh_lock:
+        _cache_until = 0.0
+        _cache_state = "unknown"
+        _clean_until = 0.0

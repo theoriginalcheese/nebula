@@ -8,11 +8,9 @@ Two things are pinned here:
    `Can't reach OBS` / `Retry now` - for a connection that was never lost,
    with no way back to monitoring. It now keeps the socket and reports its
    own `monitoring_paused` state.
-2. An idle auto-pause used to resume on *any* input, so answering a Discord
-   message put the recording back on while the game sat in the background.
-   It now holds until the recorded game owns the foreground window - and
-   fails open when that question cannot be answered, because a check that
-   cannot answer must never be what keeps a recording paused for ever.
+2. Alt-tab is not a pause. The file keeps rolling, locked on the same
+   game. Idle pauses, a manual pause pauses, and a Moonlight session
+   pauses when its stream drops. A live Discord call holds through idle.
 
     python tests/test_pause_status.py
 """
@@ -180,63 +178,82 @@ class GateMonitor(mon.Monitor):
         self._recording_target = (4242, "game.exe", "Some Game", "D:/x")
         self._auto_paused = True
         self._auto_pause_reason = "idle"
-        self._last_focus_hold_log = 0.0
+        self._hidden_display = []
         self.logged = []
 
     def log(self, msg):
         self.logged.append(msg)
 
 
-GAME_FG = (4242, r"C:\games\game.exe", "game.exe", "Some Game", "UnityWndClass")
-BROWSER_FG = (99, r"C:\b\chrome.exe", "chrome.exe", "Docs", "Chrome_WidgetWin_1")
-SAME_EXE_NEW_PID = (7, r"C:\games\GAME.EXE", "game.exe", "Some Game", "W")
-OTHER_GAME_FG = (55, r"C:\games\other.exe", "other.exe", "Another Game", "W")
-
-
-def test_foreground_gate():
-    original = mon.get_foreground_window_info
-    try:
-        cases = [
-            ("the recorded game in front resumes", GAME_FG, True),
-            ("a browser in front holds the pause", BROWSER_FG, False),
-            ("same exe under a new pid still counts", SAME_EXE_NEW_PID, True),
-            ("an unreadable foreground fails open", None, True),
-            ("another game in front also releases it", OTHER_GAME_FG, True),
-        ]
-        for name, info, expected in cases:
-            mon.get_foreground_window_info = lambda i=info: i
-            check(name, GateMonitor()._recorded_game_foreground() is expected)
-
-        mon.get_foreground_window_info = lambda: BROWSER_FG
-        m = GateMonitor()
-        m._recording_target = None
-        check("no target means nothing to wait for",
-              m._recorded_game_foreground() is True)
-    finally:
-        mon.get_foreground_window_info = original
-
-
-def test_focus_hold_log_is_rate_limited():
+def test_alt_tab_is_not_a_pause():
     m = GateMonitor()
-    for _ in range(50):
-        m._log_focus_hold()
-    check("the hold says why, once", len(m.logged) == 1, str(m.logged))
-    check("and names the game", "Some Game" in m.logged[0], m.logged[0])
+    paused, reason = m._should_auto_pause(
+        is_idle=False, is_gated=False, gate_open=True,
+        audio_alive=False, in_discord_call=False)
+    check("a game in the background keeps rolling", paused is False, reason)
+    paused, reason = m._should_auto_pause(
+        is_idle=True, is_gated=False, gate_open=True,
+        audio_alive=False, in_discord_call=False)
+    check("idle still pauses", paused is True and reason == "idle", reason)
+    paused, _reason = m._should_auto_pause(
+        is_idle=True, is_gated=False, gate_open=True,
+        audio_alive=True, in_discord_call=False)
+    check("audio keep-alive holds through idle", paused is False)
+    paused, _reason = m._should_auto_pause(
+        is_idle=True, is_gated=False, gate_open=True,
+        audio_alive=False, in_discord_call=True)
+    check("a discord call holds through idle", paused is False)
+    paused, reason = m._should_auto_pause(
+        is_idle=True, is_gated=True, gate_open=False,
+        audio_alive=False, in_discord_call=False)
+    check("a dropped stream pauses", paused is True and reason == "session", reason)
+    paused, _reason = m._should_auto_pause(
+        is_idle=True, is_gated=True, gate_open=True,
+        audio_alive=False, in_discord_call=False)
+    check("a live stream ignores idle", paused is False)
 
 
-def test_session_pauses_are_untouched():
-    original = mon.get_foreground_window_info
-    try:
-        mon.get_foreground_window_info = lambda: BROWSER_FG
-        m = GateMonitor()
-        m._auto_pause_reason = "session"
-        # The loop's gate reads the reason: a Moonlight pause is owned by the
-        # stream gate, not by what happens to be in front locally.
-        held = (m._auto_paused and m._auto_pause_reason == "idle"
-                and not m._recorded_game_foreground())
-        check("a stream-ended pause is not focus-gated", held is False)
-    finally:
-        mon.get_foreground_window_info = original
+class SceneOBS:
+    def __init__(self):
+        self.enabled = {26: True, 40: True}
+        self.calls = []
+
+    def get_current_program_scene(self):
+        return "Scene"
+
+    def get_scene_item_list(self, _scene):
+        return [
+            {"sourceName": "Display Capture", "inputKind": "monitor_capture",
+             "sceneItemEnabled": self.enabled[26], "sceneItemId": 26},
+            {"sourceName": "Game Capture (Auto)", "inputKind": "game_capture",
+             "sceneItemEnabled": self.enabled[40], "sceneItemId": 40},
+        ]
+
+    def set_scene_item_enabled(self, scene, item_id, enabled):
+        self.enabled[item_id] = enabled
+        self.calls.append((scene, item_id, enabled))
+
+
+def test_display_capture_hides_for_the_recording():
+    m = GateMonitor()
+    m.obs = SceneOBS()
+    m._hide_display_capture()
+    check("display capture is hidden", m.obs.enabled[26] is False)
+    check("game capture is untouched", m.obs.enabled[40] is True)
+    m._hide_display_capture()
+    check("hiding again does not bring it back",
+          m.obs.calls.count(("Scene", 26, False)) == 1)
+    m._restore_display_capture()
+    check("display capture returns when the file closes",
+          m.obs.enabled[26] is True)
+    m.logged.clear()
+    m.obs.enabled[26] = False
+    m._hidden_display = []
+    m._hide_display_capture()
+    m._restore_display_capture()
+    check("a display the user had off stays off", m.obs.enabled[26] is False)
+    check("nothing was logged as restored",
+          not any("restored" in line for line in m.logged))
 
 
 def main():

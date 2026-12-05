@@ -72,14 +72,12 @@ html, body {
 
 /* --- backdrop: layers 0-4 --------------------------------------------- */
 
-/* The pointer lean is written straight onto this element on every pointermove,
-   so without a transition the lights track the cursor 1:1 with zero latency -
-   which reads as jitter, not parallax ("all over the place"). Easing it is
-   free: transform is compositor-only, so this costs nothing the lean was not
-   already costing, and it is one of the two properties allowed to animate. */
+/* The pointer lean used to translate this layer under every frosted card.
+   backdrop-filter then re-sampled it on each pointer move and the
+   transparent WebView flashed. The layer stays still. The card spotlight
+   is the pointer response, and it lives inside the card core. */
 .backdrop {
   position: absolute; inset: 0; z-index: 0; pointer-events: none;
-  transition: transform var(--lean-ms) var(--ease);
 }
 
 /* 0 - ground */
@@ -172,9 +170,11 @@ html, body {
   transition: opacity var(--hover-ms) var(--ease);
   z-index: 0;
 }
-.card.lit > .spot, .tile.lit > .spot { opacity: 1; }
-/* The card's own content has to sit above its spotlight. */
+.card.lit .spot, .tile.lit .spot { opacity: 1; }
+/* The card's own content has to sit above its spotlight. The spot lives
+   inside the core, behind the text, so it is not an input to the blur. */
 .card > .card-core, .tile > .tile-core { position: relative; z-index: 1; }
+.card-core > .spot, .tile-core > .spot { z-index: -1; }
 
 /* 5 - vignette */
 .vignette {
@@ -2724,6 +2724,18 @@ html, body {
   content-visibility: hidden;
 }
 .quiet .spot { opacity: 0; }
+
+/* A window move recomposites the whole WebView. A live blur of the
+   drifting aurora flashes through the transparent page while that
+   happens, so the glass and the drift sit out the drag. */
+html.moving .card-core {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+html.moving .aurora-sheet,
+html.moving .stars {
+  animation-play-state: paused;
+}
 
 
 /* --- measurement switches ------------------------------------------------

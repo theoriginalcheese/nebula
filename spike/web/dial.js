@@ -76,16 +76,24 @@ function holdBackground(key) {
 
 function waitApi(timeoutMs) {
   const limit = typeof timeoutMs === "number" ? timeoutMs : 8000;
+  // The bridge object exists a tick before its methods. Resolving on the
+  // empty object made api.ready look missing, so the Python side never
+  // heard the handshake and numpad 0 refused to run the highlighted row.
   return new Promise((resolve, reject) => {
-    const go = () => window.pywebview && window.pywebview.api && resolve();
+    const go = () => {
+      const api = window.pywebview && window.pywebview.api;
+      if (api && typeof api.ready === "function") {
+        resolve();
+        return true;
+      }
+      return false;
+    };
     if (go()) return;
-    window.addEventListener("pywebviewready", go, { once: true });
+    window.addEventListener("pywebviewready", () => { go(); }, { once: true });
     const tmr = setInterval(() => { if (go()) clearInterval(tmr); }, 16);
     setTimeout(() => {
       clearInterval(tmr);
-      if (!(window.pywebview && window.pywebview.api)) {
-        reject(new Error("pywebview api timeout"));
-      }
+      if (!go()) reject(new Error("pywebview api timeout"));
     }, limit);
   });
 }

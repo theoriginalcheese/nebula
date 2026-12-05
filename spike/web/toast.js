@@ -56,20 +56,13 @@ window.toastSleepOk = function (gen) {
   return typeof gen !== "number" || gen >= state.gen;
 };
 
-function waitApi(timeoutMs) {
-  const limit = typeof timeoutMs === "number" ? timeoutMs : 8000;
-  return new Promise((resolve, reject) => {
-    const go = () => window.pywebview && window.pywebview.api && resolve();
-    if (go()) return;
-    window.addEventListener("pywebviewready", go, { once: true });
-    const t = setInterval(() => { if (go()) clearInterval(t); }, 16);
-    setTimeout(() => {
-      clearInterval(t);
-      if (!(window.pywebview && window.pywebview.api)) {
-        reject(new Error("pywebview api timeout"));
-      }
-    }, limit);
-  });
+async function waitForConfig() {
+  // pywebview creates api before it installs this window's methods.
+  let delay = 16;
+  while (typeof window.pywebview?.api?.config !== "function") {
+    await new Promise(resolve => setTimeout(resolve, delay));
+    delay = Math.min(delay * 2, 1000);
+  }
 }
 
 function ensureCfg(cfg) {
@@ -261,6 +254,16 @@ function tick() {
   if (!state.hovering && !state.dismissing) {
     state.remaining -= 50;
   }
+  // A mouseenter with no mouseleave used to hold a status toast forever.
+  // Prompt toasts stay while the pointer is on the buttons.
+  const held = state.shownAt ? Date.now() - state.shownAt : 0;
+  const cap = state.prompt ? 0 : Math.max((state.life || 4000) * 3, 8000);
+  if (cap && held > cap && !state.dismissing) {
+    state.ticking = false;
+    state.tickHandle = null;
+    fadeOut();
+    return;
+  }
   if (state.remaining <= 0 && !state.dismissing) {
     // Drop the chain before the fade. A replace in the next few hundred
     // milliseconds must be able to start a new one; otherwise the fade
@@ -303,6 +306,7 @@ window.toastReplace = function (content) {
   paint(content);
   state.life = lifeFor(content);
   state.remaining = state.life;
+  state.shownAt = Date.now();
   if (wasDismissing) {
     riseIn();
   } else if ($("toast").classList.contains("is-visible")) {
@@ -337,20 +341,6 @@ window.toastForceVisible = function () {
   }
 };
 
-function failVisible(message) {
-  ensureCfg(null);
-  applyTokens(state.cfg, false);
-  paint({
-    tint: "ember",
-    glyph: "",
-    title: message || "Toast failed to load",
-    sub: "",
-    detail: "",
-  });
-  riseIn();
-  document.documentElement.setAttribute("data-toast-fail", "1");
-}
-
 function onActionClick(i) {
   if (window.pywebview && window.pywebview.api && window.pywebview.api.action) {
     window.pywebview.api.action(i);
@@ -358,20 +348,15 @@ function onActionClick(i) {
 }
 
 async function boot() {
-  try {
-    await waitApi(8000);
-  } catch (err) {
-    failVisible("Toast bridge timed out");
-    return;
-  }
+  await waitForConfig();
   try {
     const cfg = await window.pywebview.api.config();
     ensureCfg(cfg);
-    applyTokens(state.cfg, false);
   } catch (err) {
-    failVisible("Toast config failed: " + (err && (err.message || err) || ""));
-    return;
+    console.warn("Toast config unavailable; using defaults", err);
+    ensureCfg(null);
   }
+  applyTokens(state.cfg, state.prompt);
 
   const toast = $("toast");
   toast.addEventListener("mouseenter", () => { state.hovering = true; });
@@ -398,7 +383,7 @@ async function boot() {
     const pending = await window.pywebview.api.consume_pending();
     if (pending) window.toastReplace(pending);
   } catch (err) {
-    failVisible("Toast pending failed");
+    console.warn("Could not read pending toast", err);
   }
   try {
     await window.pywebview.api.ready();

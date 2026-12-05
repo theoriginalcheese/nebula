@@ -595,6 +595,8 @@ class Monitor:
         self._last_mic_fail_log = 0.0
         self._last_audio_fail_log = 0.0
         self._obs_was_running_at_start = False
+        # Last clean "in a call" we announced, so the log flips once.
+        self._discord_call_open = False
 
     def log(self, msg):
         self.on_log(msg)
@@ -922,6 +924,25 @@ class Monitor:
         if not is_idle or audio_alive or in_discord_call:
             return False, "idle"
         return True, "idle"
+
+    def _next_target(self, *, in_discord_call, game_still_running, is_idle):
+        """(target, hold_recording) for this tick.
+
+        A live Discord call keeps the open file rolling. A game switch is
+        retargeted in place, and the file is not stopped because the game
+        process has gone. Discord merely being open is not a call: that
+        falls through to the normal idle and stop rules.
+        """
+        if in_discord_call and self._recording_target is not None:
+            candidate = self._find_new_game_target()
+            if candidate is not None:
+                return candidate, True
+            return self._recording_target, True
+        if game_still_running:
+            return self._recording_target, False
+        if is_idle:
+            return None, False
+        return self._find_new_game_target(), False
 
     def _hide_display_capture(self):
         """Take Display Capture out of the recorded scene.
@@ -1720,6 +1741,12 @@ class Monitor:
                 # across game switches and suppresses idle pause while true.
                 call_state = discord_detect.discord_call_state()
                 in_discord_call = call_state == "yes"
+                if in_discord_call and not self._discord_call_open:
+                    self.log("[Discord] In a call - recording keeps rolling.")
+                    self._discord_call_open = True
+                elif call_state == "no" and self._discord_call_open:
+                    self.log("[Discord] Call ended.")
+                    self._discord_call_open = False
                 if obs_ready:
                     if not self._layout_applied:
                         try:
@@ -1790,28 +1817,11 @@ class Monitor:
                 if self._auto_paused and obs_ready:
                     self._ensure_resumed()
 
-                hold_recording = False
-                if in_discord_call and self._recording_target is not None:
-                    # Prefer the foreground game so a focus switch to Roblox
-                    # while Minecraft is still open actually retargets.
-                    candidate = self._find_new_game_target()
-                    if candidate is not None:
-                        target = candidate
-                        hold_recording = True
-                    elif game_still_running:
-                        target = self._recording_target
-                        hold_recording = True
-                    else:
-                        # Call still live, no game in focus — hold the open
-                        # recording until the call ends (do not stop).
-                        target = self._recording_target
-                        hold_recording = True
-                elif game_still_running:
-                    target = self._recording_target
-                elif is_idle:
-                    target = None  # idle and the game actually closed - stop for real
-                else:
-                    target = self._find_new_game_target()
+                target, hold_recording = self._next_target(
+                    in_discord_call=in_discord_call,
+                    game_still_running=game_still_running,
+                    is_idle=is_idle,
+                )
 
                 self._refresh_hold_off()
 

@@ -1068,6 +1068,66 @@ class NebulaHost:
                     last_key = None
 
         threading.Thread(target=watch, daemon=True).start()
+        self._arm_move_quiet()
+
+    def _arm_move_quiet(self):
+        """Drop the live glass blur while the window is being dragged.
+
+        WebView2 flashes a transparent page when a backdrop-filter is
+        resampled mid-move. One class for the drag, cleared once the
+        form has sat still. LocationChanged arrives on the GUI thread,
+        and evaluate_js from that thread deadlocks, so the script runs
+        on a worker.
+        """
+        def go():
+            native = getattr(self.window, "native", None)
+            if native is None or getattr(self, "_move_hooked", False):
+                return
+
+            def on_change(_sender, _args):
+                self._note_window_motion()
+
+            self._move_handler = on_change
+            try:
+                native.LocationChanged += on_change
+                native.SizeChanged += on_change
+                self._move_hooked = True
+            except Exception as exc:
+                self._log("[Window] move quiet hook failed: %s" % exc)
+
+        try:
+            _run_on_gui(self, go, wait=False)
+        except Exception as exc:
+            self._log("[Window] move quiet hook failed: %s" % exc)
+
+    def _note_window_motion(self):
+        self._move_until = time.monotonic() + 0.2
+        if getattr(self, "_move_watch", False):
+            return
+        self._move_watch = True
+
+        def run():
+            self._set_moving(True)
+            try:
+                while not self._quitting and time.monotonic() < self._move_until:
+                    time.sleep(0.05)
+            finally:
+                self._move_watch = False
+                if not self._quitting:
+                    self._set_moving(False)
+
+        threading.Thread(target=run, name="NebulaMoveQuiet", daemon=True).start()
+
+    def _set_moving(self, on):
+        win = getattr(self, "window", None)
+        if win is None:
+            return
+        try:
+            win.evaluate_js(
+                "window.setMoving && window.setMoving(%s)"
+                % ("true" if on else "false"))
+        except Exception:
+            pass
 
     def start_wake_listener(self):
         """Second Start Menu launch pulses WAKE_EVENT_NAME → show this window."""
@@ -2044,19 +2104,26 @@ class NebulaHost:
         return self.hotkeys
 
     def _dial_menu_visible(self):
-        """True once the dial is on screen and the rows have been pushed.
+        """True once the plate is actually on screen.
 
-        The knob opens on the first 0 even when the window is still
-        transparent. A second 0 would otherwise run row 0.
+        The knob opens on the first 0 while the window is still
+        transparent. A second 0 in that moment would run row 0 and the
+        menu would look like it never opened.
+
+        The page bridge's ``ready()`` used to be required here as well.
+        That call is one-shot, and it often lands before ``api.ready``
+        exists, so the flag stayed clear for the whole open. Highlight
+        and Esc do not consult it, which is why 8/2 and Esc worked and
+        0 logged "menu not on screen yet" on a menu Anthony could see.
+        Opacity is the signal that the plate has painted.
         """
         windows = getattr(self, "_windows", None)
         dial = getattr(windows, "dial", None) if windows is not None else None
         if dial is None:
             return True
         try:
-            ready = dial._ready.is_set()
             return (bool(dial._showing) and not bool(dial._closing)
-                    and ready and float(dial._opacity) > 0.5)
+                    and float(dial._opacity) > 0.5)
         except (TypeError, ValueError, AttributeError):
             return True
 
@@ -2224,8 +2291,10 @@ class NebulaHost:
                     result["problem"] = (
                         "OBS did not name the file. Left it on disk.")
                     return
-                from obsauto.recycle import RecycleError, recyclable, to_recycle_bin
-                if not recyclable(path):
+                from obsauto.recycle import RecycleError, to_recycle_bin
+                # Reject explicit shares here; the recycler checks the actual
+                # volume (including mapped drives) before moving a local path.
+                if path.startswith(("\\\\", "//")):
                     result["problem"] = (
                         "That drive has no Recycle Bin. The clip is still on disk.")
                     return

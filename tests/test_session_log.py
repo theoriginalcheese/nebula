@@ -101,7 +101,22 @@ def test_today_spans_midnight():
           stats["clips"] == 0 and stats["bytes"] == 0, stats)
 
 
+def test_timestamp_is_not_a_duration():
+    from unittest.mock import patch
+
+    stop = session_log.day_start() + 20 * 3600
+    rows = [{"type": "rec_stop", "ts": stop, "duration": stop - 1}]
+    with patch.object(session_log, "_rows", return_value=rows):
+        check("orphan timestamp supplies no recorded seconds",
+              session_log.today()["recorded_seconds"] == 0)
+        rows[:0] = [{"type": "rec_start", "ts": stop - 30},
+                    {"type": "idle_in", "ts": stop - 10}]
+        check("timestamp with a start uses only unpaused seconds",
+              session_log.today()["recorded_seconds"] == 20)
+
+
 if __name__ == "__main__":
+    test_timestamp_is_not_a_duration()
     test_today_dedupes_duplicate_rec_stop()
     test_read_skips_corrupt_lines()
     test_today_spans_midnight()

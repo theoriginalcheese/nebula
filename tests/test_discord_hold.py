@@ -134,7 +134,27 @@ def run():
           mon._applied_capture == "buffer" and mon._nothing_recording(),
           (mon._applied_capture, mon._nothing_recording()))
 
-    # Same target is a no-op.
+    # A live call keeps the open file even after the game process has gone.
+    # Discord merely being open (call state not "yes") still stops.
+    mon._recording_target = target_a
+    mon._find_new_game_target = lambda: None
+    held, hold = mon._next_target(
+        in_discord_call=True, game_still_running=False, is_idle=True)
+    check("call keeps the file after the game exits",
+          hold and held == target_a, (hold, held[1] if held else None))
+    stopped, hold = mon._next_target(
+        in_discord_call=False, game_still_running=False, is_idle=False)
+    check("discord open but not in a call still stops",
+          stopped is None and hold is False, (stopped, hold))
+    mon._find_new_game_target = lambda: target_b
+    switched, hold = mon._next_target(
+        in_discord_call=True, game_still_running=False, is_idle=False)
+    check("call retargets a game switch in place",
+          hold and switched == target_b, (hold, switched[1] if switched else None))
+
+    # Same target is a no-op. The decision checks above leave the lock on
+    # game A; put it back on B, which is what the buffer case settled on.
+    mon._recording_target = target_b
     before = (obs.stopped, obs.started, obs.dir)
     mon._apply_target(target_b, hold_recording=True)
     check("hold same target is no-op",
