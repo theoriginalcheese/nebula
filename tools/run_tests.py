@@ -13,6 +13,11 @@ reported and the run continues. PYTHONUTF8=1 is forced because several checks
 print arrows and box-drawing that cp1252 cannot encode.
 
 Exit code is 1 if anything failed or timed out.
+
+Refuses to run while a real Nebula is up (``--allow-live`` overrides). On
+2026-12-06 a full run on Alien-PC kept ending the live Nebula; the game
+watcher (tools/nebula_on_game.py) relaunched it six times while ZZZ was
+open, and every relaunch stopped and restarted the OBS recording.
 """
 import argparse
 import os
@@ -22,6 +27,19 @@ import threading
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TESTS = os.path.join(ROOT, "tests")
+
+
+def live_nebula_reason(mutex_check=None):
+    """Why the suite must not run here now, or None when it is safe."""
+    if mutex_check is None:
+        sys.path.insert(0, ROOT)
+        from obsauto.update_apply import mutex_held as mutex_check
+    if mutex_check():
+        return ("a live Nebula holds Nebula.SingleInstance. The suite can end "
+                "it, the game watcher relaunches it, and each relaunch "
+                "restarts the OBS recording. Close Nebula first (tray > "
+                "Quit), or pass --allow-live if nothing is being recorded.")
+    return None
 
 
 def run_one(path, timeout):
@@ -78,7 +96,14 @@ def main(argv=None):
     ap.add_argument("-k", default="", help="only files containing this")
     ap.add_argument("--timeout", type=int, default=150,
                     help="per-file seconds (default 150)")
+    ap.add_argument("--allow-live", action="store_true",
+                    help="run even while a real Nebula is up")
     args = ap.parse_args(argv)
+
+    reason = None if args.allow_live else live_nebula_reason()
+    if reason:
+        print("refusing to run: " + reason)
+        return 2
 
     files = sorted(
         os.path.join(TESTS, n) for n in os.listdir(TESTS)

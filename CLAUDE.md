@@ -99,7 +99,10 @@ Most-connected hubs (start here when orienting): `AppWindow`, `OBSClient`, `Moni
 
 Test tooling: `python tools/run_tests.py` runs every `tests/test_*.py` under a
 hard per-file watchdog (three files once hung their Tk mainloop, hiding real
-regressions for weeks).
+regressions for weeks). It refuses to start while a real Nebula holds
+`Nebula.SingleInstance` (exit 2; `--allow-live` overrides): on 2026-12-06 a full
+run beside a recording ended the live Nebula, the game watcher relaunched it six
+times, and each relaunch restarted the OBS recording.
 
 ## UI layout — the "Aurora" shell (`obsauto/gui.py`)
 A 1180×760 fixed-pixel canvas design (base design units; `self.scale` multiplies everything
