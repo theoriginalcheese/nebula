@@ -504,8 +504,16 @@ def _tint_for(color):
     return STATUS_TINTS.get(color, _blend_hex(color, BASE_BG, 0.78))
 
 
+_TK_SHELL_RETIRED = (
+    "The old Tk shell is retired and cannot open. Nebula's window is the v4 "
+    "web UI: pythonw spike/app.py --show (the Start Menu shortcut).")
+
+
 class AppWindow:
     def __init__(self, config, classifier, on_close_to_tray, offloader=None, gamesync=None):
+        # Only tools/run_tests.py may build it, so the old tests still run.
+        if os.environ.get("NEBULA_TK_SHELL") != "tests":
+            raise RuntimeError(_TK_SHELL_RETIRED)
         self.config = config
         self.classifier = classifier
         self.on_close_to_tray = on_close_to_tray

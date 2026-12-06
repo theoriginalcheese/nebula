@@ -45,6 +45,7 @@ def live_nebula_reason(mutex_check=None):
 def run_one(path, timeout):
     env = dict(os.environ)
     env["PYTHONUTF8"] = "1"
+    env["NEBULA_TK_SHELL"] = "tests"  # obsauto/gui.py refuses otherwise
     proc = [sys.executable, path]
 
     result = {"name": os.path.basename(path), "state": "PASS", "detail": ""}

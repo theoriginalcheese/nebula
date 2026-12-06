@@ -373,4 +373,5 @@ def setup_gui():
 
 
 if __name__ == "__main__":
-    setup_gui()
+    # Retired pre-v4 Tk console. Nebula's window is spike/app.py --show.
+    sys.exit("obs_auto_game_folder.py is retired; open Nebula from the Start Menu.")
