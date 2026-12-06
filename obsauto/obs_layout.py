@@ -151,6 +151,29 @@ def _scene_names(obs):
     return names
 
 
+def game_capture_audio_fix(settings):
+    """Settings to send so Game Capture records the game's sound.
+
+    Only one game capture can hook a process. On 2026-12-06 Game Capture
+    (Auto) won the ZZZ hook with audio off, and a user ``ZZZ`` source with
+    audio on could not hook, so every track was silent. Returns None when
+    audio is already on.
+    """
+    if (settings or {}).get("capture_audio") is True:
+        return None
+    return {"capture_audio": True}
+
+
+def _ensure_game_capture_audio(obs, log):
+    try:
+        fix = game_capture_audio_fix(obs.get_input_settings(GAME_CAPTURE))
+        if fix:
+            obs.set_input_settings(GAME_CAPTURE, fix)
+            log("[OBS] Game Capture now records game audio (track 1).")
+    except Exception as exc:
+        log("[OBS] Game Capture audio was not switched on: %s" % exc)
+
+
 def _ensure_owned_sources(obs, scene, log):
     """Create any of the three sources this scene does not have yet.
 
@@ -163,7 +186,8 @@ def _ensure_owned_sources(obs, scene, log):
     present = {item.get("inputName") for item in obs.get_input_list() or []}
     made = []
     specs = (
-        (GAME_CAPTURE, "game_capture", {"capture_mode": "hotkey"}, False),
+        (GAME_CAPTURE, "game_capture",
+         {"capture_mode": "hotkey", "capture_audio": True}, False),
         (WINDOW_CAPTURE, "window_capture", {"method": 2, "priority": 2}, False),
         (DISPLAY_CAPTURE, "monitor_capture", {}, True),
     )
@@ -186,6 +210,7 @@ def apply_obs_layout(obs, log=lambda msg: None):
     """
     scene = obs.get_current_program_scene()
     _ensure_owned_sources(obs, scene, log)
+    _ensure_game_capture_audio(obs, log)
     switched = []
     for name in _scene_names(obs):
         items = obs.get_scene_item_list(name) or []

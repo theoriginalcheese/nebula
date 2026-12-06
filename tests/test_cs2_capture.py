@@ -42,7 +42,8 @@ def test_plan_keeps_other_games_on_the_hook():
     check("other games stay on game capture",
           plan["game_enabled"] is True and plan["blocked"] is False)
     check("other games are pointed at their window",
-          plan["game_settings"] == {"capture_mode": "window", "window": window})
+          plan["game_settings"] == {"capture_mode": "window", "window": window,
+                                    "capture_audio": True})
     check("window capture is hidden for other games",
           plan["window_enabled"] is False and plan["window_settings"] is None)
 

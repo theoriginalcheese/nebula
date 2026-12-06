@@ -9,7 +9,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from obsauto.obs_layout import (
     STOP_KEY_LINE,
+    apply_obs_layout,
     captures_to_deactivate,
+    game_capture_audio_fix,
     missing_owned_sources,
     with_stop_hotkey,
 )
@@ -88,6 +90,64 @@ def test_stop_hotkey_keeps_the_rest_of_the_profile():
     fresh = with_stop_hotkey("")
     check("a new profile grows a hotkey section",
           "[Hotkeys]" in fresh and STOP_KEY_LINE in fresh)
+
+
+def test_game_capture_records_game_audio():
+    # 2026-12-06: Game Capture (Auto) won the ZZZ hook with audio off, so a
+    # 37-minute recording had six silent tracks.
+    check("audio off is switched on",
+          game_capture_audio_fix({"capture_mode": "window"}) == {"capture_audio": True})
+    check("an explicit False is switched on",
+          game_capture_audio_fix({"capture_audio": False}) == {"capture_audio": True})
+    check("audio already on is left alone",
+          game_capture_audio_fix({"capture_audio": True}) is None)
+
+
+class _LayoutOBS:
+    def __init__(self, inputs, game_settings):
+        self.inputs = inputs
+        self.game_settings = game_settings
+        self.created = []
+        self.set_calls = []
+
+    def get_current_program_scene(self):
+        return "Scene"
+
+    def get_input_list(self):
+        return self.inputs
+
+    def create_input(self, scene, name, kind, settings, scene_item_enabled=True):
+        self.created.append((name, kind, dict(settings)))
+
+    def get_input_settings(self, name):
+        return dict(self.game_settings)
+
+    def set_input_settings(self, name, settings, overlay=True):
+        self.set_calls.append((name, dict(settings)))
+
+    def get_scene_item_list(self, name):
+        return []
+
+    def call(self, request_type, data=None):
+        return {}
+
+
+def test_layout_turns_on_game_capture_audio():
+    owned = [{"inputName": n} for n in
+             ("Display Capture", "Game Capture (Auto)", "Window Capture (Auto)")]
+    obs = _LayoutOBS(owned, {"capture_mode": "window"})
+    apply_obs_layout(obs)
+    check("existing game capture gets audio on connect",
+          ("Game Capture (Auto)", {"capture_audio": True}) in obs.set_calls,
+          obs.set_calls)
+    obs = _LayoutOBS(owned, {"capture_mode": "window", "capture_audio": True})
+    apply_obs_layout(obs)
+    check("audio already on is not rewritten", obs.set_calls == [], obs.set_calls)
+    obs = _LayoutOBS([], {})
+    apply_obs_layout(obs)
+    made = {name: settings for name, _kind, settings in obs.created}
+    check("a new game capture is created with audio on",
+          made.get("Game Capture (Auto)", {}).get("capture_audio") is True, made)
 
 
 def main():

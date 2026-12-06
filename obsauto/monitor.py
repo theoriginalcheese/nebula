@@ -181,7 +181,10 @@ def plan_capture_sources(exe, window_id, current_game_mode):
         }
     return {
         "blocked": False,
-        "game_settings": {"capture_mode": "window", "window": window_id},
+        # Audio on: whichever game capture wins the hook must carry the
+        # game's sound, or the file has silent tracks.
+        "game_settings": {"capture_mode": "window", "window": window_id,
+                          "capture_audio": True},
         "game_enabled": True,
         "window_settings": None,
         "window_enabled": False,
