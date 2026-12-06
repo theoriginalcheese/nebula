@@ -78,7 +78,7 @@ renamed this must change with it.
    not, so the native app works after a reboot with nobody logged in — same as
    the home-screen build.
 
-MagicDNS is used rather than `100.90.134.9` because the name is stable across
+MagicDNS is used rather than the PC's `100.x` Tailscale address because the name is stable across
 address changes, and because an ATS exception can be scoped to a domain but
 not to a bare IP.
 
