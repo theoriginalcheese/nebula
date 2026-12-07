@@ -179,8 +179,7 @@ geometry, backdrop, titlebar, rail, pane header (frame 2a); the hero card with i
 (2a, 2f–2h) plus stat tiles and activity header; the tray icon + menu (2j); the toast (2i); the Clips pane (2b); the editable Settings pane (2c); Games (2d); and the mini overlay (2k).
 **Macropad (2e) is deliberately empty** — there is still no HID layer, and the frame draws a
 connected device. Titlebar / hero / Settings now show real OBS version, res/fps, scene name
-and handshake ms (worker-fetched). Final polish handoff: `CLAUDE-FINALISE-PROMPT.md`.
-Full state: `CURSOR-PROMPT.md`.
+and handshake ms (worker-fetched).
 
 **The toast is a single slot.** One `Toplevel` for the whole process life — the first event
 builds it, every later event mutates it in place and resets the drain (`_toast_replace`).
@@ -440,7 +439,7 @@ three static icons swapped on state change.
   ⚠️ Anything async **must** be tested under a real `mainloop()`. Tk refuses a cross-thread
   `root.after()` when driven by `update()`-pumping, and `_ui()` swallows that — so an
   `update()`-pumped test sees worker results never arrive. That has hidden real behaviour twice.
-  Beyond the suite, verify against a live OBS instance. Final polish: `CLAUDE-FINALISE-PROMPT.md`.
+  Beyond the suite, verify against a live OBS instance.
 
 ## Codebase knowledge graph (token-saving)
 A graphify graph of this project lives in `graphify-out/` (232 nodes, 441 edges). To answer
