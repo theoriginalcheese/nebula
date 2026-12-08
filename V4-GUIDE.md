@@ -1,5 +1,10 @@
 # Building v4
 
+> **History.** This was the plan for moving from the Tk window to WebView2. The move
+> shipped in 4.0 and v4 is the only UI now. Where this file and the code disagree, the
+> code and `CLAUDE.md` win. One difference already: `obsauto/gui.py` and `theme_art.py` were
+> retired rather than deleted, because older tests still import them.
+
 v4 is not a rewrite. It is a **renderer swap**: `obsauto/gui.py` is replaced by HTML/CSS
 served into a WebView2 window. Everything else stays.
 

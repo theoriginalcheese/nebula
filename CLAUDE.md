@@ -1,45 +1,75 @@
-# OBS auto-folder
+# Nebula
 
-Windows desktop app (Python + CustomTkinter) that watches for the active game, drives
-**OBS** recording over the obs-websocket v5 API, and sorts recordings into per-game folders.
-Runs from the system tray. Active code lives in the `obsauto/` package; `main.py` is the entry point.
+Windows tray app that watches for the active game, drives **OBS** recording over the
+obs-websocket v5 API, and files recordings into per-game folders. The shipping UI is **v4**:
+HTML/CSS/JS in a WebView2 window (`spike/`). Everything that isn't UI is in `obsauto/`.
+`main.py` is the entry point. Release version lives in `obsauto/version.py`.
+
+`README.md` is the user-facing manual. This file is for agents: where things are, and the
+rules that have already cost real bugs.
 
 ## Run (development)
 ```
 pip install -r requirements.txt
-python main.py          # or: pythonw main.py  (silent, no console — how it runs day-to-day)
+python main.py               # same as: python spike/app.py (starts hidden in the tray)
+python spike/app.py --show   # window visible
+pythonw main.py              # silent, no console - how it runs day to day
 ```
-Starts minimized to the tray and auto-connects/monitors on launch (`AppWindow.autostart`).
+Only one instance runs: `spike/host.py` `claim_single_instance()` holds the
+`Nebula.SingleInstance` mutex and a second launch exits. `main.py` checks
+`admin_launch.maybe_relaunch_elevated()` first when `run_as_administrator` is set.
+
+⚠️ **Launching Nebula records for real.** It connects to OBS, applies its OBS layout and
+starts recording the foreground game. Don't start it, or OBS, to "check something" without
+the user asking. Killing it can leave OBS recording.
 
 ## Build (packaging)
 ```
-pyinstaller nebula.spec   # -> dist/Nebula.exe (single-file, windowed, UPX-compressed, icon nebula_icon.ico)
+pyinstaller nebula-v4.spec   # -> dist/Nebula-v4.exe (one file, windowed)
 ```
-One onefile exe — no separate install of Python/dependencies needed to run it. Targets
-`main.py` (the real entry point). The pre-v4 standalone script `obs_auto_game_folder.py`
-is still on disk but dead — nothing imports it; don't revive it.
-Gate the map: `python tools/module_map_check.py` fails when a module, path or key
-symbol below drifts from reality.
+Releases attach it as `Nebula.exe`; the updater picks any `.exe` asset with "nebula" in the
+name. `nebula.spec` (the Tk build) is retired and exits on purpose. The pre-v4 script
+`obs_auto_game_folder.py` is dead - nothing imports it; don't revive it.
 
 ⚠️ **Gotcha:** don't reintroduce `os.path.dirname(__file__)` for user data paths
 (`config.json`, `games.json`, `steam_appid_cache.json`, `logs/`). Under a frozen onefile
 build, module `__file__` resolves inside PyInstaller's temp extraction dir
-(`sys._MEIPASS`), which is deleted on exit — anything written there vanishes every run.
+(`sys._MEIPASS`), which is deleted on exit - anything written there vanishes every run.
 Use `obsauto/paths.py`'s `APP_DIR` (next to `sys.executable` when frozen) for user data,
-and `RESOURCE_DIR` (`sys._MEIPASS` when frozen) only for bundled read-only assets like
-`nebula_icon.ico`.
+and `RESOURCE_DIR` (`sys._MEIPASS` when frozen) only for bundled read-only assets.
+
+⚠️ **Frozen and dev runs do not share data.** The exe uses `dist/config.json`,
+`dist/games.json`, `dist/logs/`; a source run uses the repo root. A setting changed in one is
+invisible to the other. When checking whether a build works, read `dist/logs/obsauto.log`.
+
+## Tests
+```
+ruff check .
+python tools/run_tests.py            # every tests/test_*.py, hard per-file watchdog
+python tools/run_tests.py -k dial    # substring filter
+python tests/test_<area>.py          # any file runs standalone
+```
+Tests need a desktop session and ffmpeg on PATH, never OBS. `run_tests.py` refuses to start
+while a real Nebula holds `Nebula.SingleInstance` (exit 2; `--allow-live` overrides): on
+2026-12-06 a full run beside a recording ended the live Nebula, the game watcher relaunched
+it six times, and each relaunch restarted the OBS recording.
+
+Doc gates (all run inside `run_tests.py` through their own tests):
+`tools/module_map_check.py` (the map below vs the code), `tools/docs_drift_check.py`
+(README's settings table vs `config.DEFAULTS`), `tools/test_inventory_check.py` (no test
+path named here that doesn't exist).
 
 ## Architecture (module map)
 > The shipping UI is **v4 WebView** (`spike/app.py` + `spike/web/*`, host in
-> `spike/host.py`). `obsauto/gui.py` (Aurora Tk shell) is legacy but still
-> tested. `python main.py` launches spike.
+> `spike/host.py`). `obsauto/gui.py` (the Aurora Tk shell) is retired: `python main.py`
+> no longer opens it, and it stays only because older GUI tests import it.
 
 | File | Key symbols | Role |
 |------|-------------|------|
 | `main.py` | `main()` | Thin shim → `spike.app.main` |
 | `spike/app.py` | `Api` | WebView backend: snapshot(), settings, clips, updates, palette; fault-isolated per-section payloads |
 | `spike/host.py` | `NebulaHost` | Window lifecycle, OBS connect/poll, transports, page GPU sleep (asleep/quiet), wake event, preview stills |
-| `spike/windows.py` | `NebulaWindows`, `DialController` | Toast, mini-overlay and the K762 dial menu (own JS APIs), orphan reclaim, sleep_aux |
+| `spike/windows.py` | `NebulaWindows`, `DialController` | Toast and the K762 dial menu (own JS APIs), orphan reclaim, sleep_aux. The mini overlay is retired (`OverlayController.show()` returns) |
 | `spike/dial.py` | `DialKnob`, `status_word`, `pause_label`, `open_pose`, `close_pose` | Knob swallow rules and the one open/close pose. No WebView |
 | `spike/taskbar_icon.py` | `start`, `_apply_icon` | Hover-only orbit animation for the taskbar button; static mark at rest |
 | `spike/gen_tokens.py` | - | Dev tool: regenerates `spike/web/tokens.css` from `design_v3.py` — run after changing tokens, commit the output |
@@ -95,193 +125,76 @@ and `RESOURCE_DIR` (`sys._MEIPASS` when frozen) only for bundled read-only asset
 | `obsauto/tray_app.py`, `theme_art.py`, `icon_art.py` | - | Tray icon + generated icon/theme art |
 | `obsauto/app_icons.py` | `data_url()`, `extract()`, `monogram()` | Games-pane icons: the real one where we can get it, an honest generated monogram where we can't |
 
-Most-connected hubs (start here when orienting): `AppWindow`, `OBSClient`, `Monitor`, `Classifier`.
+Most-connected hubs (start here when orienting): `Api` (spike/app.py), `NebulaHost`,
+`Monitor`, `OBSClient`, `Classifier`.
 
-Test tooling: `python tools/run_tests.py` runs every `tests/test_*.py` under a
-hard per-file watchdog (three files once hung their Tk mainloop, hiding real
-regressions for weeks). It refuses to start while a real Nebula holds
-`Nebula.SingleInstance` (exit 2; `--allow-live` overrides): on 2026-12-06 a full
-run beside a recording ended the live Nebula, the game watcher relaunched it six
-times, and each relaunch restarted the OBS recording.
+## v4 UI (`spike/`)
 
-## UI layout — the "Aurora" shell (`obsauto/gui.py`)
-A 1180×760 fixed-pixel canvas design (base design units; `self.scale` multiplies everything
-for high-DPI — see the DPI notes below). Built by five `_build_*` methods:
-- `_build_sidebar` — 236px nav rail: logo, WORKSPACE nav items, and at the bottom the OBS
-  connection card + clickable "Monitoring on/off" toggle (same action as the hotkey).
-- `_build_topbar` — title, Rescan / Game data ghost buttons, minimise + close.
-- `_build_hero` — the cinematic status card. `_set_hero_state()` switches it between
-  **offline / watching / recording / paused**, owning the badge, subtitle, border tint,
-  readout visibility and transport buttons. `_poll_obs_status()` picks the state from OBS's
-  own `GetRecordStatus` and fills the elapsed/size readouts.
-- `_build_stats` — four tiles: Today (real scan of `recording_root`), Disk free, Idle timeout
-  (holds the live slider), Sync.
-- `_build_activity` — the real colour-tagged log (`self.console`).
+- **`Api` is the page's whole backend.** `spike/web/app.js` calls it through pywebview's
+  JS bridge. `snapshot()` returns per-section payloads, each built in isolation, so one
+  failing section shows as missing rather than taking the page down.
+- **`NebulaHost` owns the window and the OBS side**: connect/poll, transport, the page's GPU
+  sleep (`asleep`/`quiet`) and preview stills. `NebulaWindows` owns the toast and the K762
+  dial menu, each its own WebView with its own JS API (the mini overlay is retired).
+- **Tokens come from Python.** `spike/gen_tokens.py` regenerates `spike/web/tokens.css`
+  from `obsauto/design_v3.py`. Change the token there, regenerate, commit both.
+  `tools/lint_tokens.py` fails on raw colours in the CSS.
+- **The UI contract** is `design/ui-v3/BUILD-SPEC.md`, then the frames in
+  `design/ui-v3/FRAMES.md`, then everything else. Newer Claude Design work is under
+  `design/` per surface (`toast-row/`, `k762-dial/`, `nebula-mobile/`, `v4/`);
+  `python tools/pull_design.py` fetches a design file straight from the design server.
 
-### View switching
-Every view's canvas items are tagged `view_<name>`, collected by diffing `find_all()` around
-each builder — so builders stay plain drawing code with no bookkeeping. Switching is one
-`itemconfigure` per tag. Two consequences to respect:
-- Showing a tag un-hides items a view deliberately keeps hidden. `_show_view("dashboard")`
-  re-applies `_set_hero_state()` and `_set_customise()` afterwards for exactly this reason.
-- Each view rewinds `self._composite` to `_base_composite` before building, so embedded
-  widgets sample the shell and not whichever view happened to paint there first.
+⚠️ **`evaluate_js` from the GUI thread deadlocks.** WebView2 events such as
+`LocationChanged` arrive on the GUI thread; any script they need runs on a worker
+(`NebulaHost._arm_move_quiet`). And after `TrySuspend` the next `evaluate_js` never
+returns, so a window being shown is woken (`apply_webview_power(window, False)`) before
+anything is evaluated in it (`spike/webview_power.py`).
 
-### Rearrangeable dashboard
-Dashboard panels are additionally tagged `blk_<name>`. A canvas `move()` shifts every item
-with a tag (embedded widget windows included), so reordering is pure translation — which is
-why block heights are **fixed** (`DEFAULT_BLOCKS`, `BLOCK_GAP`). Order persists as
-`dashboard_layout` in config.json; `_saved_layout()` drops unknown names and appends missing
-ones so a hand-edited file can never lose a panel.
+⚠️ **Measure GPU, not just CPU.** v4 idled at 76% GPU until the `requestAnimationFrame` and
+`will-change` fixes. A hidden or minimised window must sleep its page.
 
-Views backed by real data: Recordings (scans `recording_root`), Games (reads the classifier),
-Activity, Settings (read-only). **Macropad is deliberately empty** — there's no binding layer,
-and a mock keypad that does nothing would be a lie.
+## Recording behaviour worth knowing before touching `monitor.py`
 
-⚠️ Don't put fabricated numbers in the UI — the Games badge reads the classifier
-(`_game_count()`) and returns `None` (no badge) rather than inventing a count.
-
-## UI v3 pass 2 — the mockup grew (2026-07-27)
-
-The Claude Design mockup went from 151 KB to 347 KB. Sections 01–05 are
-unchanged; everything new is **§06** (a twelve-item fix list against the shipped
-build) and **§07** (six new features + their build order). All thirteen steps are
-done and on `main`. **`design/ui-v3/V3-PASS-2.md` is the record** — the plan, the
-decisions, what each step found, and what is deliberately not built.
-
-⚠️ **Re-importing the mockup:** the DesignSync MCP caps `get_file` at 256 KiB, so
-it returns the file truncated mid-tag and sections 7c–7g vanish with no error.
-The full copy is committed. Pull through the design RPC if you must re-fetch.
-
-Things this pass established that are easy to break again:
-
-- **The aurora measured literally zero.** `layer.paste(blob, pos, blob)` passes
-  the blob's alpha as its own mask, squaring it. `tests/test_background.py`
-  measures each layer against the one below rather than checking it renders.
-- **The background is two surfaces.** `generate_backdrop_v3` returns the painted
-  stack *and* a starless one; every panel composites over the starless copy, so
-  the aurora reads through a card but the dust never does. `_composite` (what
-  widgets sample for their corner blend) is seeded from it too.
-- **Cards come from one table.** `dv.CARD_LAYERS` — never choose radii at a call
-  site. `_card()` is the only thing that draws one.
-- **Hero visibility goes through `_hero_vis()`.** `_poll_obs_status` calls
-  `_set_hero_state` every second, so anything that un-hides a hero item without
-  asking "is the dashboard showing?" reappears over whatever pane you navigated
-  to. That was a real bug.
-- **A classification merge cannot be a plain union.** See the sync section below.
-- **ffprobe reports no duration for a file still being written** — Matroska
-  writes it on finalisation. That is correct, not a failure; don't paper over it.
-
-## UI v3 — complete on `main` (2026-07-27)
-
-**All seven steps of the v3 build order are done** and merged to `main`: palette,
-geometry, backdrop, titlebar, rail, pane header (frame 2a); the hero card with its four states
-(2a, 2f–2h) plus stat tiles and activity header; the tray icon + menu (2j); the toast (2i); the Clips pane (2b); the editable Settings pane (2c); Games (2d); and the mini overlay (2k).
-**Macropad (2e) is deliberately empty** — there is still no HID layer, and the frame draws a
-connected device. Titlebar / hero / Settings now show real OBS version, res/fps, scene name
-and handshake ms (worker-fetched).
-
-**The toast is a single slot.** One `Toplevel` for the whole process life — the first event
-builds it, every later event mutates it in place and resets the drain (`_toast_replace`).
-Never a stack, never a queue. It keeps exactly **one** self-rescheduling tick chain, so don't
-call `_toast_tick()` from outside: a second chain drains the life at double rate.
-Animating a toast is free, unlike the main window — it's a separate surface.
-
-**The tray is state-driven** (`icon_art.render_state_icon`, `AppWindow.tray_status()`): three
-icons — idle accent outline, recording ember filled, disconnected neutral-with-a-slash — and a
-menu whose text is callables, re-evaluated each time it opens. Quit exists **only** there; both
-`−` and `×` hide. `tests/test_tray.py` covers it, including that the icons stay
-distinguishable once shrunk to 16px.
-
-**The hero is one enum.** `_set_hero_state()` owns the eyebrow, tint, both button labels *and*
-both button bindings for `disconnected | watching | recording | paused` (v2's `"offline"` was
-renamed). `_poll_obs_status()` deliberately no longer touches button labels — only enablement —
-so there is exactly one place the state is expressed. Recording is **accent**, not red: v3 is a
-two-hue system and ember leads only on a real disconnection.
-
-⚠️ **Bitrate is derived, never drawn in.** `_update_bitrate()` computes it from the byte and
-duration delta between successive `GetRecordStatus` polls and renders **nothing** until it has
-two samples ≥500ms apart. Three frame elements were dropped rather than faked for the same
-reason: the "Mark clip" button (no backend), and the `Auto-culled` / `Idle pauses` tiles (no
-counters in `Monitor`).
-
-What changed structurally: the titlebar is now full-width (h46) with the rail hanging beneath
-it (v2 had a full-height rail and a content-column-only topbar), the window is 1280×808, and
-`recordings` was renamed `clips`. `RAIL_VIEWS` is the five rail destinations — a **subset** of
-the views, since v3 has no standalone Activity page.
-
-Three things worth knowing before touching the chrome:
-- **Fonts are probed, not assumed** (`dv.resolve_fonts`). "Segoe UI Variable" is three
-  *optical-size* families, Tk truncates family names at 31 chars, and Cascadia Mono isn't
-  installed here (falls back to Consolas). Font sizes are passed **negative** = pixels,
-  because the spec's type scale is CSS px and the layout geometry is in the same units.
-- **Icons are Segoe Fluent Icons**, not Phosphor (which isn't installed). `ICON_GLYPHS`
-  translates the spec's roles; every codepoint was verified by rendering it.
-- **The backdrop is generated once per launch** from a random seed
-  (`theme_art.generate_backdrop_v3`, ~66ms). Frame pacing stayed at p50 16.1ms despite the
-  bigger window.
-
-Everything needed to build the rest:
-
-- `design/ui-v3/` — the Claude Design mockup verbatim, plus **`BUILD-SPEC.md`** (section 05,
-  "the contract" — the authority) and **`FRAMES.md`** (frames 2a–2k).
-- `obsauto/design_v3.py` — that contract as code: the Nebula Deep palette, geometry, type
-  scale, icon legend, config map, hero-state enum. `over()` composites an alpha to a flat hex,
-  since canvas items have none. `tests/test_design_v3.py` (33 checks, no GUI needed) parses
-  `BUILD-SPEC.md` back and fails if the two drift.
-- **`CURSOR-HANDOFF.md`** — the full brief, including three places v3 collides with this repo.
-
-The collisions, short form (long form in the handoff):
-1. The spec's **living background** (aurora drift, star drift, pointer spotlight) is a browser
-   compositor idiom and is **fatal here** — see "never animate the canvas per-frame" below.
-   Resolution: render it **once at launch from a random seed**, which is what "randomised per
-   launch, no two sessions alike" actually asked for. `BACKGROUND_MOTION_UNUSED` in
-   `design_v3.py` quarantines the motion values; the test fails if `gui.py` reads them.
-2. Most numbers in the frames are **mockup filler** (bitrate, auto-culled, idle pauses, and a
-   whole connected macropad with an HID id). Build the source or omit the element.
-3. v3 wants a **resizable** window (1280×808, min 1080×700) against today's fixed-pixel
-   `ScaledCanvas`. Open decision — handoff §2.4 recommends keeping fixed-pixel.
+- **OBS layout is applied on every connect** (`obsauto/obs_layout.py`): three owned capture
+  sources are created if missing, foreign captures are switched **off, never deleted**, and
+  End is bound to Stop Recording. Keep it non-destructive - users point Nebula at an OBS
+  they already use.
+- **Audio tracks** (`obsauto/audio_routes.py`): 1 game, 2 mic, 3 Discord, 4 music/browser.
+  Brave muted, Desktop Audio off every track. A capture is only created for an app with an
+  active audio session. The split applies from the next file; an open recording is left
+  running.
+- **Mic policy** (`obsauto/mic_policy.py`): never open an AirPods mic ("Not fake pods" on
+  these machines); during ZZZ, mute mics only when the Discord check is **sure** there is no
+  call - "unknown" leaves the fader alone. Leaving ZZZ restores each fader.
+- **Discord call hold**: an active call (`discord_detect.discord_call_state`, which keeps
+  "unknown" distinct from "no") holds one recording across game switches.
+- **Manual stop hold-off**: after the user presses Stop, the same game is not re-recorded
+  for `holdoff_same_game_seconds`. UI paths use `Classifier.peek()` - never the network.
 
 ## Settings editing (`obsauto/settings_spec.py`)
 
-Fields are declared **once** in `settings_spec.py` - pure, testable without a Tk
-window, covering every key in `DEFAULTS`, each with validation bounds and, where a
-value can't apply live, the `restart` reason to show under the field. The pane walks
-that list, so the two can't drift. `_settings_apply_live()` pushes edits into the
-objects holding OS-level state: the hotkey hook must be torn down before rebinding
-(a lingering `suppress=True` hook keeps swallowing the old key system-wide) and the
-offload worker needs waking so a backed-off queue retries at once.
+Fields are declared **once** in `settings_spec.py` - pure, testable without a window,
+covering every key in `DEFAULTS`, grouped by `GROUPS`, each with validation bounds and,
+where a value can't apply live, the `restart` reason shown under the field. The Settings
+pane renders that list, so the two can't drift.
 
-> ⚠️ **The ~100ms composite rule is about canvas mutations, not embedded widgets.**
-> A worry that typing in a form would cost one full composite per keystroke was
-> measured here: **0.1ms per keystroke**, event loop 49/s while typing vs 48/s idle
-> (`tests/test_settings_typing.py`). CTkEntry is a native widget; it doesn't touch
-> the canvas. Note that `test_frame_pacing`'s p50 is **blind** to per-keystroke cost
-> - keystrokes are sparse relative to the heartbeat - which is why that test measures
-> the keystroke directly.
-
-## Single instance, and the two-data-directories trap
-
-`main.py` claims a named mutex (`Nebula.SingleInstance`) at startup; a second
-launch logs and exits. This is not theoretical - a dev `python main.py` running
-alongside `dist/Nebula.exe` was observed fighting over the same OBS (the idle
-timer flapped the recording on and off every few seconds, and one instance logged
-`Start failed: SetRecordDirectory failed`), grabbing the same global hotkey, and
-- because `APP_DIR` resolves **next to the executable** - reading *different*
-`games.json` and `config.json` files, so one window's Games tab looked empty while
-the other's was populated.
-
-⚠️ **Frozen and dev runs do not share data.** The exe uses `dist/config.json`,
-`dist/games.json`, `dist/logs/`; a source run uses the repo root. A setting changed
-in one is invisible to the other. When checking whether a build works, read
-`dist/logs/obsauto.log`, not `logs/obsauto.log`.
+`Api.set_setting()` writes on blur, merged over the live dict (unknown keys are never
+dropped), then pushes the change into whatever holds OS-level state: hotkeys are
+re-registered through `NebulaHost.start_hotkeys()` (a lingering `suppress=True` hook keeps
+swallowing the old key system-wide, so the old handles must be released first), the
+offloader is refreshed so a backed-off queue retries at once, and sync settings rebuild the
+game sync. A field with no live path needs a `restart` reason instead of claiming
+`restart=False`.
 
 ## Config (`config.json`)
+Defaults are `obsauto/config.py` `DEFAULTS`; the live `config.json` may differ.
 - OBS: `obs_host` localhost, `obs_port` 4455, `obs_password` empty (obs-websocket v5)
-- `recording_root`: `D:/OBS Recordings` · `sync_folder`: default **empty** (local only);
-  set to `OneDrive/ObsAutoFolder` on this user's machines
-- `idle_timeout_seconds` **4** · `min_clip_seconds` 10 · `poll_interval_seconds` 1
-  (defaults per `obsauto/config.py`'s `DEFAULTS` — the live `config.json` may differ)
+- `recording_root`: `Videos/Nebula` under the user folder (an existing install keeps its
+  saved path) · `sync_folder` empty (local only)
+- `idle_timeout_seconds` 90 · `min_clip_seconds` 15 · `poll_interval_seconds` 1
+- Hotkeys: `toggle_hotkey` ctrl+alt+r · `replay_hotkey` f9 · `palette_hotkey` ctrl+k
+- `shared_games_url` points at this repo's `shared-games` branch; every install pulls it on
+  launch
 
 ## Sync & offload invariants (don't weaken)
 - **A classification merge must express removals, not just additions.** The two
@@ -296,18 +209,91 @@ in one is invisible to the other. When checking whether a build works, read
 - **`GameSync.push()` must never PUT against an unknown remote.** If `fetch()` fails it
   returns None (refuse) rather than treating the remote as empty — otherwise a failed read
   overwrites and clobbers other devices' classifications (the stress test caught 156/160 lost).
-  It loops fetch-merge-PUT on 409. `main.py` always pushes the **full** `classifier.snapshot()`
+  It loops fetch-merge-PUT on 409. `spike/app.py` always pushes the **full** `classifier.snapshot()`
   and retries failures with backoff, so a dropped push is recovered by the next.
 - **`Offloader` never deletes a local clip without a byte-verified NAS copy.** Copy → SHA-256
   both ends → only then (move mode) remove local. NAS unreachable / hash mismatch / short write
   → keep local, retry. Queue persists to `APP_DIR/offload_queue.json` (survives restart). This
   encodes [[obs-footage-sacred]] in code — don't relax it.
-- **Logging is coalesced and thread-safe.** Workers call `_log` from their own threads; it only
+- **(Tk shell) Logging is coalesced and thread-safe.** Workers call `_log` from their own threads; it only
   appends to a buffer under a lock, and `_flush_log` (Tk thread, ~80ms) batches the textbox
   write, capped to LOG_HISTORY with top-trim. A per-line textbox write is a window composite
   each — a burst pegged the UI at 371ms before this. Don't write the textbox from `_log` directly.
 
-## Resource & rebind bugs (found 2026-07-27 by hunting, not by a failing test)
+## Conventions & gotchas
+- **No fabricated data.** Build the source or omit the element - never a plausible
+  placeholder, never a `0` meaning "not implemented". The phone payload follows the same
+  rule (null, rendered as an em dash).
+- **Silent runs:** it runs as `pythonw` (no console), so all diagnostics go through
+  `app_log` to a file - `print()` goes nowhere. `tools/log_tags_check.py` keeps log tags
+  consistent.
+- **Footage is never removed except through `obsauto/recycle.py`** (Recycle Bin, and a hard
+  no on network paths, which have no bin). Offload deletes only after a verified copy.
+- **Cross-machine handoff is `origin/main`.** Settings → Updates → Save this machine / Load
+  latest. Don't invent `wip` or `cursor/*` branches for that job.
+- **Cross-machine game list:** `sync_folder` (if set) repoints `games.json` and
+  `steam_appid_cache.json`; a *relative* path resolves against each machine's own `~`.
+
+## Deferred-callback trap (bit us 2026-07-23 — check for it in review)
+`except SomeError as e:` **unbinds `e` when the block exits** (Python deletes the except
+target). So anything that captures `e` and runs *later* — a `lambda` handed to `root.after()`
+or `_ui()` — dies with `NameError: cannot access free variable 'e'`. Bind it to a normal
+local first (`error = exc`) before building the closure. This hit both the OBS connect
+failure path and the Steam-rescan failure path.
+
+Why it's dangerous here specifically: under `pythonw` (how the app really runs) Tk prints
+callback tracebacks to a **stderr that doesn't exist**, so the crash is invisible. `AppWindow`
+now installs `report_callback_exception` → `_on_callback_exception`, which writes them to the
+app log instead. Don't remove that.
+
+## Legacy: the Tk shell (`obsauto/gui.py`)
+
+Retired with v4, still in-tree because older GUI tests import it. The design history of the
+Tk build is in `design/ui-v3/V3-PASS-2.md` and `CURSOR-HANDOFF.md`; the v3→v4 plan is
+`V4-GUIDE.md`. The lessons below are kept because code comments and tests point at them, and
+most of them (resource leaks, rebinding, mainloop testing) apply to any UI.
+
+### ⛔ The big one: never animate the canvas per-frame
+On this window, **any** canvas change forces a full *window-level* composite costing ~100ms at
+1770×1140. The cost is **flat** — it does not scale with how much changed. Measured: moving the
+full-window nebula image, swapping the 690px glow, and recolouring a single 2px star all cost
+the same, and halving the canvas contents (187→141 items) barely moved it. It scales with
+**window size**, which is why the Aurora redesign (1.6× the old area) is what exposed it.
+
+So a ~12fps decorative animation timer wasn't "a bit expensive", it was fatal: **p50 110ms
+frames (~9fps), one core at 95%**. Removing all of it gives **p50 16ms at ~4%**.
+
+The backdrop (nebula drift, glow breathing, star twinkle), the hero equaliser and the REC dot
+pulse are therefore all **static by design**. What remains mutates the canvas at most once a
+second, and only while recording. `tests/test_frame_pacing.py` fails if a per-frame timer comes
+back.
+
+The tray icon used to animate — a separate surface, so it was never part of this problem — but
+v3 retired the spin anyway: frame 2j wants the icon to *mean* something (idle / recording /
+disconnected), and a permanent 12fps rotation said nothing while redrawing forever. It is now
+three static icons swapped on state change.
+
+> Two earlier diagnoses of this were **wrong** and cost time: "it's the big image moves" (no —
+> a 2px star costs the same) and "it's the extra views' widgets" (no — dashboard-only is barely
+> cheaper). Measure with the window **actually mapped**; profiling a withdrawn window skips real
+> painting and understates everything by ~100×. And note that setting a timer method to a NOOP
+> silently kills its reschedule loop, which invalidated a whole attribution run.
+
+### Performance gotchas (fixed 2026-07-23 — don't reintroduce)
+- **Never connect to OBS on the Tk thread.** `obs.connect()` blocks for up to its 5s socket
+  timeout, and at startup that's the *normal* case (we've just launched OBS, it's still
+  booting). `autostart()` used to do this inline and froze the whole window for seconds on
+  launch, then again on every 10s retry. It now runs on a worker and marshals back via
+  `_ui()`; `_abort_connect` stops a in-flight attempt from restarting monitoring after a stop.
+- **`_regen_glass()` results are cached** (`_glass_cache`). Regenerating the hero panel costs
+  ~35ms and it's re-rendered on every state change plus 5× per flash — uncached, a game
+  switch stalled the UI ~200ms *and* leaked a PhotoImage per frame.
+- **`generate_nebula` blurs downscaled** (`_blur_downscaled` in `theme_art.py`). Visually
+  identical (max 2/255 per-pixel difference), meaningfully cheaper.
+- **The Today-clips scan prunes by directory mtime** and polls every 5 min, so a terabyte-scale
+  `recording_root` isn't crawled in full on a timer.
+
+### Resource & rebind bugs (found 2026-07-27 by hunting, not by a failing test)
 
 Eight defects were live in shipped code without failing a single test, because
 each was about a *resource* or a *rebind* rather than a visible behaviour — the
@@ -347,99 +333,12 @@ The recurring shapes, worth checking in review:
 rather than merely being refused — a stronger form of the mainloop trap below.
 Test anything that touches it under a real `mainloop()`.
 
-## Deferred-callback trap (bit us 2026-07-23 — check for it in review)
-`except SomeError as e:` **unbinds `e` when the block exits** (Python deletes the except
-target). So anything that captures `e` and runs *later* — a `lambda` handed to `root.after()`
-or `_ui()` — dies with `NameError: cannot access free variable 'e'`. Bind it to a normal
-local first (`error = exc`) before building the closure. This hit both the OBS connect
-failure path and the Steam-rescan failure path.
-
-Why it's dangerous here specifically: under `pythonw` (how the app really runs) Tk prints
-callback tracebacks to a **stderr that doesn't exist**, so the crash is invisible. `AppWindow`
-now installs `report_callback_exception` → `_on_callback_exception`, which writes them to the
-app log instead. Don't remove that.
-
-## ⛔ The big one: never animate the canvas per-frame
-On this window, **any** canvas change forces a full *window-level* composite costing ~100ms at
-1770×1140. The cost is **flat** — it does not scale with how much changed. Measured: moving the
-full-window nebula image, swapping the 690px glow, and recolouring a single 2px star all cost
-the same, and halving the canvas contents (187→141 items) barely moved it. It scales with
-**window size**, which is why the Aurora redesign (1.6× the old area) is what exposed it.
-
-So a ~12fps decorative animation timer wasn't "a bit expensive", it was fatal: **p50 110ms
-frames (~9fps), one core at 95%**. Removing all of it gives **p50 16ms at ~4%**.
-
-The backdrop (nebula drift, glow breathing, star twinkle), the hero equaliser and the REC dot
-pulse are therefore all **static by design**. What remains mutates the canvas at most once a
-second, and only while recording. `tests/test_frame_pacing.py` fails if a per-frame timer comes
-back.
-
-The tray icon used to animate — a separate surface, so it was never part of this problem — but
-v3 retired the spin anyway: frame 2j wants the icon to *mean* something (idle / recording /
-disconnected), and a permanent 12fps rotation said nothing while redrawing forever. It is now
-three static icons swapped on state change.
-
-> Two earlier diagnoses of this were **wrong** and cost time: "it's the big image moves" (no —
-> a 2px star costs the same) and "it's the extra views' widgets" (no — dashboard-only is barely
-> cheaper). Measure with the window **actually mapped**; profiling a withdrawn window skips real
-> painting and understates everything by ~100×. And note that setting a timer method to a NOOP
-> silently kills its reschedule loop, which invalidated a whole attribution run.
-
-## Performance gotchas (fixed 2026-07-23 — don't reintroduce)
-- **Never connect to OBS on the Tk thread.** `obs.connect()` blocks for up to its 5s socket
-  timeout, and at startup that's the *normal* case (we've just launched OBS, it's still
-  booting). `autostart()` used to do this inline and froze the whole window for seconds on
-  launch, then again on every 10s retry. It now runs on a worker and marshals back via
-  `_ui()`; `_abort_connect` stops a in-flight attempt from restarting monitoring after a stop.
-- **`_regen_glass()` results are cached** (`_glass_cache`). Regenerating the hero panel costs
-  ~35ms and it's re-rendered on every state change plus 5× per flash — uncached, a game
-  switch stalled the UI ~200ms *and* leaked a PhotoImage per frame.
-- **`generate_nebula` blurs downscaled** (`_blur_downscaled` in `theme_art.py`). Visually
-  identical (max 2/255 per-pixel difference), meaningfully cheaper.
-- **The Today-clips scan prunes by directory mtime** and polls every 5 min, so a terabyte-scale
-  `recording_root` isn't crawled in full on a timer.
-
-## Conventions & gotchas
-- **Cross-machine sync:** `_apply_sync_folder()` repoints `games.json` and
-  `steam_appid_cache.json` into `~/OneDrive/ObsAutoFolder` so classifications made on the
-  laptop show up on the desktop. A *relative* `sync_folder` resolves against each machine's
-  own `~`, so the same `config.json` works despite different Windows usernames.
-- **Silent runs:** intended to run as `pythonw` (no console), so all diagnostics go through
-  `app_log` to a file — don't rely on `print()`.
-- **Tests** (need a desktop session, no OBS required):
-  ```
-  python tests/test_async_connect.py   # connect is async; nothing escapes into a Tk callback
-  python tests/test_views.py           # every tab opens; modular layout reorders + persists
-  python tests/test_list_views.py      # Recordings/Games actually populate (real mainloop)
-  python tests/test_frame_pacing.py    # visible-window frame budget (briefly shows the window)
-  python tests/test_design_v3.py       # v3 contract vs design/ui-v3/BUILD-SPEC.md (no GUI)
-  python tests/test_tray.py            # tray icon states + menu contract (frame 2j)
-  python tests/test_toast.py           # single-slot toast: replace-in-place, drain (2i)
-  python tests/test_clips.py           # Clips pane + the delete rule (2b)
-  python tests/test_settings.py        # editable Settings + config rules (2c)
-  python tests/test_settings_typing.py # what a keystroke in a form really costs
-  python tests/test_step7.py           # Games, Macropad honesty, mini overlay (2d/2e/2k)
-  python tests/test_fidelity.py        # fine-detail conformance to BUILD-SPEC.md
-  python tests/test_obs_meta.py        # GetVersion / GetVideoSettings string formatters
-  python tests/test_transport.py       # start/stop/pause read OBS, not a stale flag
-  python tests/test_games_pane.py      # promotion is reachable; the merge heals
-  python tests/test_background.py      # each background layer, measured (6.1)
-  python tests/test_chassis.py         # titlebar / stat tiles / activity / preview (6.3-6.6)
-  python tests/test_customise.py       # the 12-column edit mode (6.8)
-  python tests/test_replay.py          # instant replay (7a)
-  python tests/test_thumbs.py          # thumbnails + Length, with and without ffmpeg (7f)
-  python tests/test_forecast.py        # the ribbon model (7b) + forecast maths (7c)
-  python tests/test_palette.py         # command palette matching + the no-destructive rule (7e)
-  python tests/test_profiles.py        # per-game profiles + the scope guard (7d)
-  ```
-  Two known flakes, both environmental: `test_toast` asserts against the *active*
-  monitor's work area and can fail if the active screen changes mid-run, and
-  `test_settings_typing` measures event-loop beats and can dip under load. Both
-  pass reliably run on their own.
-  ⚠️ Anything async **must** be tested under a real `mainloop()`. Tk refuses a cross-thread
-  `root.after()` when driven by `update()`-pumping, and `_ui()` swallows that — so an
-  `update()`-pumped test sees worker results never arrive. That has hidden real behaviour twice.
-  Beyond the suite, verify against a live OBS instance.
+### Testing Tk code
+⚠️ Anything async **must** be tested under a real `mainloop()`. Tk refuses a cross-thread
+`root.after()` when driven by `update()`-pumping, and `_ui()` swallows that - so an
+`update()`-pumped test sees worker results never arrive. That has hidden real behaviour twice.
+Two known environmental flakes: `tests/test_toast.py` asserts against the *active* monitor's
+work area, and `tests/test_settings_typing.py` measures event-loop beats; both pass run alone.
 
 ## Codebase knowledge graph (token-saving)
 A graphify graph of this project lives in `graphify-out/` (232 nodes, 441 edges). To answer
