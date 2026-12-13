@@ -43,6 +43,7 @@ import time
 import psutil
 
 from . import app_icons
+from . import emulators
 from . import profiles
 from . import session_log
 from .classifier import resolve_capture
@@ -968,9 +969,37 @@ class Monitor:
         a PID after the original process exits."""
         if not self._recording_target:
             return False
-        pid, basename, _, _ = self._recording_target
+        pid, basename, display_name, _ = self._recording_target
         exe_path, _ = _process_info(pid)
-        return exe_path is not None and os.path.basename(exe_path).lower() == basename
+        if exe_path is None or os.path.basename(exe_path).lower() != basename:
+            return False
+        if emulators.is_emulator(basename):
+            # The emulator outlives its games: back at the library, or on to
+            # another game, the recording of this one is over.
+            return self._emulated_game(pid) == display_name
+        return True
+
+    @staticmethod
+    def _emulated_game(pid):
+        """The game an emulator process is running now, from its title."""
+        for w_pid, _exe, _name, title, _cls in list_visible_windows():
+            if w_pid == pid:
+                game = emulators.game_from_title(title)
+                if game:
+                    return game
+        return None
+
+    @staticmethod
+    def _classify_window(classify, exe_path, proc_name, title):
+        """classify(), except an emulator is judged by the game it runs.
+
+        An idle emulator is never a game and is never asked about.
+        """
+        basename = os.path.basename(exe_path or proc_name or "").lower()
+        if emulators.is_emulator(basename):
+            game = emulators.game_from_title(title)
+            return ("game", game) if game else ("non_game", None)
+        return classify(exe_path, proc_name)
 
     def _should_auto_pause(self, *, is_idle, is_gated, gate_open,
                            audio_alive, in_discord_call):
@@ -1229,7 +1258,8 @@ class Monitor:
         fg = get_foreground_window_info()
         if fg:
             pid, exe_path, proc_name, title, cls = fg
-            result, display_name = classify(exe_path, proc_name)
+            result, display_name = self._classify_window(
+                classify, exe_path, proc_name, title)
             basename = os.path.basename(exe_path or "").lower()
             if result == "game" and self._recording_gate_open(basename):
                 found.append(self._make_target(pid, exe_path, display_name))
@@ -1267,7 +1297,8 @@ class Monitor:
             basename = os.path.basename(exe_path or "").lower()
             if basename in seen:
                 continue
-            result, display_name = classify(exe_path, proc_name)
+            result, display_name = self._classify_window(
+                classify, exe_path, proc_name, title)
             if result == "game" and self._recording_gate_open(basename):
                 found.append(self._make_target(pid, exe_path, display_name))
                 seen.add(basename)
@@ -1467,7 +1498,8 @@ class Monitor:
                                 "shellexperiencehost.exe",
                                 "startmenuexperiencehost.exe")):
             return None
-        _result, display_name = self.classifier.peek(exe_path, proc_name)
+        _result, display_name = self._classify_window(
+            self.classifier.peek, exe_path, proc_name, title)
         label = display_name or _review_label(title, basename)
         return self._make_target(pid, exe_path, label)
 
