@@ -88,3 +88,7 @@ phone_clip_cache/
 # handoff note from the 2026-08 toast gallery incident. Not project source.
 sort_recovered_state.json
 .cursor/TOAST-GALLERY-RECOVERED.md
+
+# Agent usage/verdict logs (per machine, written by hooks and tools/delegate.py)
+.cursor/handoff/token-ledger.jsonl
+.cursor/handoff/ledger.jsonl

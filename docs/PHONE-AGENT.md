@@ -186,8 +186,8 @@ Run against a real `Api.snapshot()` on Alien-PC, 2026-08-29:
 
 - `GET /v1/health` → 200; `/v1/snapshot` → 200, 31 KB, 0.31s.
 - No token and wrong token → 401. `POST` → 501.
-- `netstat` showed the listener on `100.90.134.9:8765` only. The LAN address
-  (`192.168.68.51:8765`) and loopback both refused — the socket genuinely does
+- `netstat` showed the listener on the PC's Tailscale address (`100.x.y.z:8765`)
+  only. The LAN address and loopback both refused — the socket genuinely does
   not exist off the tailnet.
 - Payload contained no absolute path.
 
