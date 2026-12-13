@@ -52,7 +52,8 @@ than deleting them, so you can switch any of them back on by hand.
   monitor. It points the game or window capture at whatever game you are playing. Some games,
   such as CS2, are recorded through window capture so a failed game hook can't stutter the
   match.
-- **The End key** is bound to OBS's Stop Recording.
+- **No stop key.** OBS's Stop Recording has no hotkey (an old End binding is cleared), so a
+  stray key press can't end a recording. Stop from the dial or the window.
 - **Audio tracks.** Track 1 is the game, track 2 the microphone, track 3 Discord and track 4
   music and the browser. Desktop Audio is muted and taken off every track, because it would
   copy the game onto the others. Brave is kept muted. A new audio capture is only made for an
@@ -117,7 +118,11 @@ and `obsauto/mic_policy.py` if yours differs.
   Tailscale. See [docs/PHONE-AGENT.md](docs/PHONE-AGENT.md) and
   [docs/NATIVE-BUILD.md](docs/NATIVE-BUILD.md).
 - **Dial** (optional). Turning a K762 knob opens a menu: open Nebula, pause or resume,
-  stop, save replay, and delete this clip (which needs a second press).
+  stop, record a game (scans for open games and starts the best one, or offers to switch
+  while recording), and delete this clip (which needs a second press).
+- **Game chooser.** When two or three games are open, Nebula records the best one
+  (HoYoverse first) and a toast shows each game with its icon. Click a tile, or turn and
+  press the dial knob, to record another; leave it and the best one carries on.
 
 ## The window
 

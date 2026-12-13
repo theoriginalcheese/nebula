@@ -157,7 +157,7 @@ anything is evaluated in it (`spike/webview_power.py`).
 
 - **OBS layout is applied on every connect** (`obsauto/obs_layout.py`): three owned capture
   sources are created if missing, foreign captures are switched **off, never deleted**, and
-  End is bound to Stop Recording. Keep it non-destructive - users point Nebula at an OBS
+  Stop Recording's hotkey is cleared (End used to stop recordings by accident). Keep it non-destructive - users point Nebula at an OBS
   they already use.
 - **Audio tracks** (`obsauto/audio_routes.py`): 1 game, 2 mic, 3 Discord, 4 music/browser.
   Brave muted, Desktop Audio off every track. A capture is only created for an app with an
