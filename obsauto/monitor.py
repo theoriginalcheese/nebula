@@ -44,6 +44,7 @@ import psutil
 
 from . import app_icons
 from . import emulators
+from . import gamepad_activity
 from . import profiles
 from . import session_log
 from .classifier import resolve_capture
@@ -221,7 +222,28 @@ def plan_capture_sources(exe, window_id, current_game_mode):
     }
 
 
+# Set by the monitor each tick: True while the game being recorded runs in an
+# emulator, where a PlayStation pad is the usual input and Windows' idle
+# clock cannot see it. Everywhere else the pad is not looked at at all.
+_count_gamepad = False
+
+
+def set_gamepad_counts(enabled):
+    global _count_gamepad
+    _count_gamepad = bool(enabled)
+
+
 def get_idle_duration():
+    idle = _input_idle_duration()
+    if _count_gamepad:
+        try:
+            idle = min(idle, gamepad_activity.idle_seconds())
+        except Exception:
+            pass
+    return idle
+
+
+def _input_idle_duration():
     if os.name != "nt":
         from .linux_plat import idle_seconds
         return idle_seconds()
@@ -2179,6 +2201,9 @@ class Monitor:
                     time.sleep(self.config["poll_interval_seconds"])
                     continue
 
+                target = self._recording_target
+                set_gamepad_counts(target is not None
+                                   and emulators.is_emulator(target[1]))
                 idle_for = get_idle_duration()
                 is_idle = idle_for >= self.config["idle_timeout_seconds"]
                 game_still_running = self._current_target_still_running()
