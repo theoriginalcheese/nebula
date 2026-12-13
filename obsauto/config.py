@@ -162,8 +162,9 @@ DEFAULTS = {
     # Global hotkey that toggles monitoring on/off from anywhere (even mid-
     # game). A `keyboard`-package binding string, e.g. "f12" or "ctrl+alt+r".
     # This is also the label drawn on the keycap hint in the title bar.
-    # Empty = no hotkey.
-    "toggle_hotkey": "ctrl+alt+r",
+    # Empty = no hotkey, the default: a stray press used to cut recordings
+    # mid-game. Pause monitoring is still on the window and the tray.
+    "toggle_hotkey": "",
     # Optional: bind this exact *physical* key (scan code) instead of resolving
     # `toggle_hotkey` as text. Needed when a character maps to more than one
     # scan code - "`" resolves to both 41 (the real backtick key) and 40, and 40

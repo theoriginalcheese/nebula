@@ -73,8 +73,9 @@ class FakeMonitor:
     def start(self):
         self._running = True
 
-    def stop(self):
+    def stop(self, keep_recording=False):
         self._running = False
+        self.kept_recording = keep_recording
 
 
 def make_host():
@@ -127,6 +128,8 @@ def test_a_live_recording_still_wins():
     host.pause_monitoring()
     check("recording is reported over the pause",
           host.hero_state() == "recording", host.hero_state())
+    check("pausing the watcher leaves the file rolling",
+          host.monitor.kept_recording is True)
     host.quit()
 
 

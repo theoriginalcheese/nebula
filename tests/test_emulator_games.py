@@ -125,17 +125,52 @@ try:
     check("Z-A still running while its title is up",
           m._current_target_still_running())
 
-    world.show(lichii(VIOLET))
-    check("switching game ends the Z-A target",
-          not m._current_target_still_running())
+    clock = [1000.0]
+    real_monotonic = mon.time.monotonic
+    mon.time.monotonic = lambda: clock[0]
+    try:
+        world.show(lichii(IDLE))
+        check("a title blink does not end the recording",
+              m._current_target_still_running())
+        clock[0] += 5
+        check("still held 5 s into the blink",
+              m._current_target_still_running())
+        world.show(lichii(ZA))
+        check("title back: still the same recording",
+              m._current_target_still_running())
+        world.show(lichii(VIOLET))
+        clock[0] += 1
+        check("new game: held during the grace",
+              m._current_target_still_running())
+        clock[0] += m.EMULATOR_GRACE_S
+        check("switching game ends the Z-A target after the grace",
+              not m._current_target_still_running())
+    finally:
+        mon.time.monotonic = real_monotonic
+    m._emu_gone = None
     nxt = m._find_new_game_target()
     check("Violet picked up next",
           nxt is not None and nxt[2] == "Pokemon Violet", repr(nxt))
 
     m._recording_target = nxt
     world.show(lichii(IDLE))
-    check("back to the library ends the recording",
+    m._emu_gone = (nxt, -1e9)
+    check("back to the library ends the recording (after the grace)",
           not m._current_target_still_running())
+
+    # Pause monitoring keeps the file; Quit stops it.
+    class Obs:
+        connected = True
+    stops = []
+    m.obs = Obs()
+    m._stop_current_recording = lambda name: stops.append(name) or True
+    m._recording_target = nxt
+    m.stop(keep_recording=True)
+    check("pause monitoring leaves the recording rolling", stops == [],
+          repr(stops))
+    m._recording_target = nxt
+    m.stop()
+    check("quit still stops it", stops == ["Pokemon Violet"], repr(stops))
     check("and nothing new is picked", m._find_new_game_target() is None)
 finally:
     world.restore()

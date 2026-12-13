@@ -1670,6 +1670,30 @@ class NebulaHost:
                         self.monitor.accept_record_prompt()
                         result.update(event="start",
                                       outcome="Recording started.")
+                    elif self.monitor and self.monitor._running:
+                        # Same scan as the dial's Record a game: the file
+                        # lands in the game's folder. A bare StartRecord
+                        # wrote into whichever folder OBS was last given,
+                        # and the monitor then cut it for the real game.
+                        target, candidates = self.monitor.record_now()
+                        live = bool((self.obs.get_record_status() or {})
+                                    .get("outputActive"))
+                        if target is None and (live or candidates):
+                            if not live:
+                                raise OBSError("a game was found but "
+                                               "recording did not start")
+                        elif target is None:
+                            # Nothing to name it after (Record pressed in
+                            # Nebula's own window, say): film the desktop,
+                            # filed as Desktop rather than the last game.
+                            from obsauto.monitor import game_folder_under
+                            folder = game_folder_under(
+                                self.config["recording_root"], "Desktop")
+                            os.makedirs(folder, exist_ok=True)
+                            self.obs.set_record_directory(folder)
+                            self.obs.start_record()
+                        result.update(event="start",
+                                      outcome="Recording started.")
                     else:
                         self.obs.start_record()
                         result.update(event="start", outcome="Recording started.")
@@ -1881,7 +1905,7 @@ class NebulaHost:
         the watcher means "stop starting and stopping things for me", not
         "cut the clip I'm in the middle of".
         """
-        self.monitor.stop()
+        self.monitor.stop(keep_recording=True)
         self._monitoring_on = False
         with self._state_lock:
             self._monitoring_paused = True

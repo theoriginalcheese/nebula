@@ -580,6 +580,9 @@ class Monitor:
     # After a manual Stop, wait this long before offering "record again?" for
     # the same game. A different game prompts as soon as it debounces in.
     HOLDOFF_SAME_GAME_SECONDS = 60
+    # An emulator's title must stop naming the recorded game for this long
+    # before that recording ends.
+    EMULATOR_GRACE_S = 10.0
     # After a natural game-process exit, quiet window before auto-recording
     # that same basename again. Other games are unaffected.
     REOPEN_COOLDOWN_SECONDS = 30
@@ -632,6 +635,9 @@ class Monitor:
         self._reopen_cooldown_basename = None
         self._reopen_cooldown_until = 0.0
         self._last_foreground = None   # so the hero's foreground line only fires on change
+        # (target, monotonic time) since an emulator's title stopped naming
+        # the recorded game; see EMULATOR_GRACE_S.
+        self._emu_gone = None
         # Scene-name hint state (see _scene_display_hint).
         self._scene_cache = None
         self._scene_checked_at = 0.0
@@ -693,8 +699,17 @@ class Monitor:
         self._thread.start()
         self.log("[Monitor] Started.")
 
-    def stop(self):
+    def stop(self, keep_recording=False):
+        """Stop watching. ``keep_recording`` leaves an open file rolling.
+
+        Quit stops the recording with the watcher. Pause monitoring does not:
+        it means "stop starting and stopping things for me", and the next
+        start() takes the running file back (the adopt window).
+        """
         self._running = False
+        # After a pause the open file is Nebula's own: on resume, take it
+        # back only if its game is still open, and don't wait for one.
+        self._adopt_no_wait = bool(keep_recording)
         # Bump the epoch BEFORE taking the lock. The loop thread can be
         # sitting just outside _obs_lock with a target it already decided to
         # record; if stop() wins the lock first it finds nothing recording,
@@ -704,7 +719,7 @@ class Monitor:
         # same race; stop() never did.
         self._stop_epoch += 1
         with self._obs_lock:
-            if self.obs.connected:
+            if self.obs.connected and not keep_recording:
                 prev_name = self._recording_target[2] if self._recording_target else "unknown"
                 self._stop_current_recording(prev_name)
             self._recording_target = None
@@ -997,8 +1012,17 @@ class Monitor:
             return False
         if emulators.is_emulator(basename):
             # The emulator outlives its games: back at the library, or on to
-            # another game, the recording of this one is over.
-            return self._emulated_game(pid) == display_name
+            # another game, the recording of this one is over - once the
+            # title has said so for a few seconds. A blink while the game
+            # reloads must not cut the file in two.
+            if self._emulated_game(pid) == display_name:
+                self._emu_gone = None
+                return True
+            now = time.monotonic()
+            target = self._recording_target
+            if self._emu_gone is None or self._emu_gone[0] != target:
+                self._emu_gone = (target, now)
+            return now - self._emu_gone[1] < self.EMULATOR_GRACE_S
         return True
 
     @staticmethod
@@ -1790,7 +1814,17 @@ class Monitor:
         match = next((t for t in candidates
                       if t is not None and _same_folder(folder_now, t[3])), None)
         if match is None:
+            if getattr(self, "_adopt_no_wait", False) and any(
+                    t is not None for t in candidates):
+                # Resumed after a pause, and the game that file was for has
+                # gone: end it and record the game that is open now.
+                self._adopt_until = None
+                self._adopt_no_wait = False
+                self.log("[OBS] The paused-over recording's game is gone - "
+                         "starting fresh for the game that's open.")
+                return False
             return None
+        self._adopt_no_wait = False
         mode = self._capture_mode(match[1])
         self._adopt_until = None
         if mode == "buffer":

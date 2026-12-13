@@ -232,6 +232,25 @@ check("start() opens the pick-up window",
       mon._adopt_until is not None and mon._adopt_window_open())
 mon._running = False
 
+# ---- 11. resume after a pause, the paused-over game has gone ----
+obs = obs_writing(ADV[3])
+mon, logs = fresh(obs)
+mon._adopt_no_wait = True          # what stop(keep_recording=True) leaves
+mon._apply_target(ZZZ)
+check("resume, game gone: no two-minute wait - old file ends",
+      obs.stops == 1, obs.stops)
+check("resume, game gone: the open game records", obs.starts == 1
+      and mon._recording_target == ZZZ, (obs.starts, mon._recording_target))
+
+# ---- 12. resume after a pause, same game still open: kept whole ----
+obs = obs_writing(ZZZ[3])
+mon, logs = fresh(obs)
+mon._adopt_no_wait = True
+mon._apply_target(ZZZ)
+check("resume, same game: file picked up, not split",
+      obs.stops == 0 and obs.starts == 0 and mon._recording_target == ZZZ,
+      (obs.stops, obs.starts))
+
 failed = 0
 for name, passed, detail in results:
     mark = "PASS" if passed else "FAIL"
