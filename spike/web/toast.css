@@ -483,59 +483,302 @@ html.asleep * {
   .toast-dust span { animation-play-state: paused; }
 }
 
-/* Game chooser: same 60px row, one tile per open game. The tile shows the
-   game's own icon and name; the one already recording carries the accent
-   fill and a small ember dot. Width comes from Python (toast_pick_width). */
+/* Game chooser (Nebula Game Chooser.dc.html, round 1 like).
+   Same 60px row; the capsule is only wider, 196 + 172 per tile. The best
+   game is already recording: accent fill, a comet running round its rim
+   and an ember dot. The others say "Record <game>" on hover or when the
+   dial knob lands on them.
+
+   Entrance: the title glides in from the right (where a status toast sits)
+   and the tiles deal in behind it, rightmost first, icons popping. The
+   design reveals the capsule with a clip-path wipe; here the HWND is
+   already the full pill and anything the page leaves transparent paints
+   black, so the glass is there from the start and only the content moves.
+
+   Pick: that tile pulses, the rest fold into it, the line becomes
+   "Recording started · game". Timeout: tiles slide out, staggered.
+   Positions and delays are custom properties the page sets per tile
+   (--i, --n, --pi), so no inline geometry is written from JS. */
+:root {
+  --pick-glide-ms: 340ms;
+  --pick-glide-delay: 180ms;
+  --pick-deal-ms: 300ms;
+  --pick-deal-delay: 300ms;
+  --pick-deal-step: 60ms;
+  --pick-pop-ms: 380ms;
+  --pick-pop-ease: cubic-bezier(.34, 1.56, .64, 1);
+  --pick-name-ms: 180ms;
+  --pick-fade-ms: 140ms;
+  --pick-fold-ms: 260ms;
+  --pick-pulse-ms: 520ms;
+  --pick-stat-ms: 220ms;
+  --pick-stat-delay: 300ms;
+  --pick-out-step: 40ms;
+  --pick-comet-s: 2.4s;
+  --pick-blink-s: 1.6s;
+  --pick-pitch: 172px;
+}
+
 .toast.is-pick .toast-row {
   flex: 0 0 auto;
+  width: 381px;
   padding-right: 10px;
 }
 
+.toast.is-pick.is-dealing .toast-row {
+  animation: pick-glide var(--pick-glide-ms) var(--ease) var(--pick-glide-delay) both;
+}
+
+@keyframes pick-glide {
+  from { transform: translateX(calc(var(--toast-w) - 384px)); }
+}
+
 .toast.is-pick .toast-actions {
-  gap: 6px;
-  padding-right: 22px;
+  position: absolute;
+  inset: 0;
+  padding: 0;
+  margin: 0;
+  gap: 0;
+  display: block;
+  pointer-events: none;
 }
 
 .toast.is-pick .toast-btn.toast-choice {
+  position: absolute;
+  top: 10px;
+  left: calc(181px + var(--i, 0) * var(--pick-pitch));
   width: 166px;
   height: 34px;
-  padding: 0 10px 0 5px;
+  padding: 0;
   border-radius: 17px;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  text-align: left;
-}
-
-.toast-choice-icon {
-  flex: none;
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
-  object-fit: cover;
-}
-
-.toast-choice-name {
-  flex: 1 1 auto;
-  min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12.5px;
-  line-height: 16px;
+  text-align: left;
+  pointer-events: auto;
+  background: rgb(var(--hairline-rgb) / .045);
+  box-shadow: inset 0 0 0 1px rgb(var(--hairline-rgb) / .09);
+  --fd: 0ms;
+  transition:
+    transform var(--pick-fold-ms) var(--ease) var(--fd),
+    opacity var(--pick-fold-ms) var(--ease) var(--fd),
+    background-color var(--press-ms, 120ms) var(--ease);
 }
 
-.toast-choice-rec {
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--ember, #ff6a3d);
-  box-shadow: 0 0 6px var(--ember, #ff6a3d);
+.toast.is-pick .toast-btn.toast-choice:hover,
+.toast.is-pick .toast-btn.toast-choice.is-focus {
+  background: rgb(var(--hairline-rgb) / .09);
 }
 
 .toast.is-pick .toast-btn.toast-choice.is-best {
-  box-shadow:
-    inset 0 0 0 1px rgb(var(--accent-rgb) / .55),
-    inset 0 1px 0 rgb(var(--hairline-rgb) / .06);
+  background: color-mix(in srgb, var(--accent) 30%, var(--ground));
+  box-shadow: inset 0 0 0 1px rgb(var(--accent-rgb) / .5);
+}
+
+.toast-choice-comet {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 180px;
+  height: 180px;
+  margin: -90px 0 0 -90px;
+  background: conic-gradient(from 0deg,
+    transparent 0deg 270deg,
+    color-mix(in srgb, var(--accent-text) 85%, transparent) 345deg,
+    var(--text) 357deg,
+    transparent 360deg);
+  animation: pick-spin var(--pick-comet-s) linear infinite;  /* lint-allow: constant-speed comet - ease would pulse it */
+}
+
+.toast-choice-fill {
+  position: absolute;
+  inset: 1.5px;
+  border-radius: 15.5px;
+}
+
+.toast-choice.is-best .toast-choice-fill {
+  background: color-mix(in srgb, var(--accent) 30%, var(--ground));
+}
+
+.toast-choice-ic {
+  position: absolute;
+  left: 5px;
+  top: 5px;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  overflow: hidden;
+  display: flex;
+}
+
+.toast-choice-ic img {
+  width: 24px;
+  height: 24px;
+  display: block;
+  object-fit: cover;
+}
+
+/* No icon on disk: initials on a hue picked from the name. */
+.toast-choice-mono {
+  width: 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: .02em;
+  color: var(--text);
+  background: oklch(.58 .13 var(--hue, 280));
+}
+
+.toast-choice-nm {
+  position: absolute;
+  left: 37px;
+  /* 14 in the design; Segoe UI Variable here runs 1px wider, and that
+     pixel ellipsised "AdVenture Capitalist". */
+  right: 12px;
+  top: 0;
+  height: 34px;
+  display: grid;
+  align-items: center;
+}
+
+.toast-choice.is-best .toast-choice-nm {
+  right: 24px;
+}
+
+.toast-choice-n1,
+.toast-choice-n2 {
+  grid-area: 1 / 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12.5px;
+  line-height: 16px;
+  transition:
+    opacity var(--pick-fade-ms) var(--ease),
+    transform var(--pick-name-ms) var(--ease);
+}
+
+.toast-choice-n1 {
+  color: var(--text-secondary);
+}
+
+.toast-choice.is-best .toast-choice-n1 {
+  color: var(--text);
+}
+
+.toast-choice-n2 {
+  opacity: 0;
+  transform: translateY(6px);
+  color: var(--text);
+}
+
+.toast-choice-verb {
+  font-weight: 600;
+  color: var(--accent-text);
+}
+
+.toast-choice:not(.is-best):hover .toast-choice-n1,
+.toast-choice:not(.is-best).is-focus .toast-choice-n1 {
+  opacity: 0;
+  transform: translateY(-6px);
+}
+
+.toast-choice:not(.is-best):hover .toast-choice-n2,
+.toast-choice:not(.is-best).is-focus .toast-choice-n2 {
+  opacity: 1;
+  transform: none;
+}
+
+.toast-choice-rec {
+  position: absolute;
+  right: 11px;
+  top: 14px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ember);
+  box-shadow: 0 0 6px rgb(var(--ember-rgb) / .8);
+  animation: pick-blink var(--pick-blink-s) var(--ease) infinite;
+}
+
+/* Deal: rightmost first, 60ms apart, after the title has mostly landed. */
+.toast.is-dealing .toast-choice {
+  animation: pick-deal var(--pick-deal-ms) var(--ease)
+    calc(var(--pick-deal-delay) + (var(--n, 2) - 1 - var(--i, 0)) * var(--pick-deal-step)) both;
+}
+
+.toast.is-dealing .toast-choice .toast-choice-ic {
+  animation: pick-pop var(--pick-pop-ms) var(--pick-pop-ease)
+    calc(var(--pick-deal-delay) + (var(--n, 2) - 1 - var(--i, 0)) * var(--pick-deal-step)) both;
+}
+
+/* Pick. */
+.toast.is-picked .toast-choice {
+  pointer-events: none;
+}
+
+.toast.is-picked .toast-choice.is-fold {
+  --fd: 100ms;
+  transform: translateX(calc((var(--pi, 0) - var(--i, 0)) * var(--pick-pitch))) scale(.5);
+  opacity: 0;
+}
+
+.toast.is-picked .toast-choice.is-pulse {
+  animation: pick-pulse var(--pick-pulse-ms) var(--ease) both;
+}
+
+.toast.is-picked .toast-copy {
+  animation: pick-stat var(--pick-stat-ms) var(--ease) var(--pick-stat-delay) both;
+}
+
+/* Timeout or numpad 3: tiles leave left, staggered. */
+.toast.is-leaving .toast-choice {
+  --fd: calc(var(--i, 0) * var(--pick-out-step));
+  transform: translateX(-14px);
+  opacity: 0;
+}
+
+@keyframes pick-deal {
+  from { opacity: 0; transform: translateX(-12px); }
+}
+@keyframes pick-pop {
+  from { opacity: 0; transform: scale(.6); }
+}
+@keyframes pick-pulse {
+  0% { transform: scale(1); }
+  35% { transform: scale(1.06); }
+  60% { transform: scale(1); opacity: 1; }
+  100% { transform: scale(.96); opacity: 0; }
+}
+@keyframes pick-stat {
+  from { opacity: 0; }
+}
+@keyframes pick-spin {
+  to { transform: rotate(360deg); }
+}
+@keyframes pick-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .45; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toast.is-pick .toast-row,
+  .toast.is-pick .toast-choice,
+  .toast.is-pick .toast-choice-ic,
+  .toast.is-pick .toast-choice-rec,
+  .toast.is-pick .toast-copy {
+    animation: none !important;  /* lint-allow: reduced motion drops every chooser animation */
+  }
+  .toast.is-pick .toast-choice {
+    transition: opacity var(--pick-name-ms) var(--ease) !important;  /* lint-allow: reduced motion keeps a plain fade */
+  }
+  .toast.is-picked .toast-choice.is-fold,
+  .toast.is-leaving .toast-choice {
+    transform: none;
+  }
+  /* The comet holds still: the rim keeps its bright arc, it just stops. */
+  .toast-choice-comet {
+    animation-play-state: paused;
+  }
 }

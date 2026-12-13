@@ -2221,6 +2221,26 @@ class NebulaHost:
                 self._dial.note_closed(token)
                 return
             windows.dial_close(token)
+        elif kind == "choice_move":
+            if windows is not None:
+                windows.toast_choice("focus", action.get("index", 0))
+        elif kind == "choice_pick":
+            index = action.get("index", 0)
+            self._log("[Dial] chooser pick %s" % index)
+            if windows is not None:
+                windows.toast_choice("pick", index)
+        elif kind == "choice_dismiss":
+            self._log("[Dial] chooser kept the current game")
+            if windows is not None:
+                windows.toast_choice("leave")
+
+    def dial_choice_open(self, count, best_index):
+        """Toast: the chooser is up. The knob walks its tiles until it closes."""
+        self._dial.offer_choices(count, best_index)
+
+    def dial_choice_closed(self):
+        """Toast: the chooser is gone. The knob is the volume again."""
+        self._dial.end_choices()
 
     def dial_point(self, index):
         """Highlight the row under the pointer. Does not run it."""

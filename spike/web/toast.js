@@ -28,6 +28,10 @@ const state = {
   dustStyle: "drift",
   prompt: false,
   actions: [],
+  choices: null,
+  picking: false,
+  focus: 0,
+  pickGlyph: "",
   pulseRaf: 0,
   gen: 0,
 };
@@ -155,15 +159,38 @@ function ensureButtons(host, count) {
 }
 
 function resetButton(btn, i) {
-  btn.classList.remove("toast-choice", "is-best");
+  btn.classList.remove("toast-choice", "is-best", "is-focus", "is-pulse", "is-fold");
   btn.classList.toggle("toast-btn-primary", i === 0);
   btn.classList.toggle("toast-btn-secondary", i !== 0);
   btn.removeAttribute("title");
 }
 
+function monogram(label) {
+  const words = String(label || "?").trim().split(/\s+/).filter(Boolean);
+  const text = words.length > 1
+    ? words[0][0] + words[1][0]
+    : (words[0] || "?").slice(0, 2);
+  let hash = 0;
+  for (const ch of String(label || "")) hash = (hash * 31 + ch.charCodeAt(0)) % 360;
+  return { text: text.toUpperCase(), hue: hash };
+}
+
+function span(cls, text) {
+  const el = document.createElement("span");
+  el.className = cls;
+  if (text) el.textContent = text;
+  return el;
+}
+
 function paintChoices(host, choices) {
   // One tile per open game: real icon + name. The best one is recording.
+  // Geometry and deal delays come from --i / --n in toast.css.
   ensureButtons(host, choices.length);
+  const toast = $("toast");
+  toast.style.setProperty("--n", String(choices.length));
+  state.choices = choices;
+  state.picking = false;
+  state.focus = Math.max(0, choices.findIndex((c) => c && c.best));
   host.querySelectorAll(".toast-btn").forEach((btn) => {
     const i = parseInt(btn.getAttribute("data-i") || "0", 10);
     const choice = choices[i];
@@ -172,31 +199,124 @@ function paintChoices(host, choices) {
       return;
     }
     btn.hidden = false;
-    btn.className = "toast-btn toast-choice"
-      + (choice.best ? " toast-btn-primary is-best" : " toast-btn-secondary");
-    btn.title = choice.best
-      ? choice.label + " (recording)"
-      : "Record " + choice.label;
+    btn.className = "toast-btn toast-choice" + (choice.best ? " is-best" : "");
+    btn.style.setProperty("--i", String(i));
+    const label = choice.label || "Game";
+    btn.title = choice.best ? label + " (recording)" : "Record " + label;
+    btn.setAttribute("aria-label", btn.title);
     btn.textContent = "";
+    if (choice.best) btn.appendChild(span("toast-choice-comet"));
+    btn.appendChild(span("toast-choice-fill"));
+    const ic = span("toast-choice-ic");
     if (choice.icon) {
       const img = document.createElement("img");
-      img.className = "toast-choice-icon";
       img.alt = "";
       img.src = choice.icon;
-      btn.appendChild(img);
+      ic.appendChild(img);
+    } else {
+      const mono = monogram(label);
+      const m = span("toast-choice-mono", mono.text);
+      m.style.setProperty("--hue", String(mono.hue));
+      ic.appendChild(m);
     }
-    const name = document.createElement("span");
-    name.className = "toast-choice-name";
-    name.textContent = choice.label || "Game";
-    btn.appendChild(name);
-    if (choice.best) {
-      const dot = document.createElement("span");
-      dot.className = "toast-choice-rec";
-      dot.setAttribute("aria-label", "recording");
-      btn.appendChild(dot);
-    }
+    btn.appendChild(ic);
+    const nm = span("toast-choice-nm");
+    nm.appendChild(span("toast-choice-n1", label));
+    const n2 = span("toast-choice-n2");
+    n2.appendChild(span("toast-choice-verb", "Record"));
+    n2.appendChild(document.createTextNode(" " + label));
+    nm.appendChild(n2);
+    btn.appendChild(nm);
+    if (choice.best) btn.appendChild(span("toast-choice-rec"));
+  });
+  // The knob starts on the game already recording.
+  markFocus(state.focus);
+}
+
+function choiceTiles() {
+  const host = $("actions");
+  if (!host) return [];
+  return Array.from(host.querySelectorAll(".toast-choice")).filter((b) => !b.hidden);
+}
+
+function dealChoices() {
+  // Restart the entrance on every chooser paint, including a swap.
+  const toast = $("toast");
+  toast.classList.remove("is-dealing", "is-picked", "is-leaving");
+  void toast.offsetWidth;
+  toast.classList.add("is-dealing");
+}
+
+/* Python stamps knob calls with the toast generation. A call meant for a
+   chooser that has since been replaced must not act on the new one. */
+function choiceCallState(gen) {
+  // Newer than the page: that chooser has not been painted yet, so Python
+  // runs the pick without the animation rather than lose the press.
+  if (typeof gen === "number" && gen > state.gen) return "none";
+  if (typeof gen === "number" && gen < state.gen) return "stale";
+  if (!state.choices) return "none";
+  if (state.picking) return "stale";
+  return "";
+}
+
+function markFocus(index) {
+  state.focus = index;
+  choiceTiles().forEach((btn) => {
+    const i = parseInt(btn.getAttribute("data-i") || "0", 10);
+    btn.classList.toggle("is-focus", i === index);
   });
 }
+
+/* Dial knob: highlight a tile ("Record <game>" slides in). */
+window.toastChoiceFocus = function (index, gen) {
+  const refused = choiceCallState(gen);
+  if (refused) return refused;
+  markFocus(index);
+  return "ok";
+};
+
+/* Click or dial press: pulse that tile, fold the rest into it, show the
+   status line, then tell Python. Python waits for the settle before the
+   capsule fades, so the pick is seen. */
+window.toastChoicePick = function (index, gen) {
+  const refused = choiceCallState(gen);
+  if (refused) return refused;
+  const choices = state.choices;
+  if (!choices[index]) return "stale";
+  state.picking = true;
+  const toast = $("toast");
+  const choice = choices[index];
+  toast.style.setProperty("--pi", String(index));
+  choiceTiles().forEach((btn) => {
+    const i = parseInt(btn.getAttribute("data-i") || "0", 10);
+    btn.classList.remove("is-focus");
+    btn.classList.add(i === index ? "is-pulse" : "is-fold");
+  });
+  toast.classList.add("is-picked");
+  $("title").textContent = choice.best ? "Still recording" : "Recording started";
+  $("sub").textContent = choice.label || "";
+  $("sub").hidden = !choice.label;
+  $("sep").hidden = !choice.label;
+  if (!choice.best) {
+    toast.classList.add("is-ember");
+    if (state.pickGlyph) $("icon").textContent = state.pickGlyph;
+  }
+  state.hovering = false;
+  state.remaining = Math.max(state.remaining, 2000);
+  onActionClick(index);
+  return "ok";
+};
+
+/* Numpad 3, or the drain ran out: tiles slide out, the best keeps going. */
+window.toastChoiceLeave = function (gen) {
+  const refused = choiceCallState(gen);
+  if (refused) return refused;
+  state.picking = true;
+  $("toast").classList.add("is-leaving");
+  setDrain(0);
+  fadeOut();
+  return "ok";
+};
 
 function paintActions(actions, choices) {
   const host = $("actions");
@@ -271,7 +391,11 @@ function paint(content) {
     detailEl.hidden = true;
   }
 
+  state.choices = null;
+  state.pickGlyph = content.pick_glyph || "";
+  toast.classList.remove("is-dealing", "is-picked", "is-leaving");
   paintActions(actions, content.choices);
+  if (pick) dealChoices();
   seedDust(content);
   setDrain(1);
 }
@@ -310,6 +434,11 @@ function cancelDismiss() {
 }
 
 function fadeOut() {
+  if (state.choices && !state.picking) {
+    // Drain ran out on the chooser: the tiles slide away as the HWND fades.
+    state.picking = true;
+    $("toast").classList.add("is-leaving");
+  }
   state.dismissing = true;
   state.ticking = false;
   state.tickHandle = null;
@@ -328,7 +457,11 @@ function tick() {
   // A mouseenter with no mouseleave used to hold a status toast forever.
   // Prompt toasts stay while the pointer is on the buttons.
   const held = state.shownAt ? Date.now() - state.shownAt : 0;
-  const cap = state.prompt ? 0 : Math.max((state.life || 4000) * 3, 8000);
+  // The chooser holds the dial knob while it is up, so a pointer resting
+  // on it may pause it but not keep it (and the volume keys) for ever.
+  const cap = state.choices
+    ? (state.life || 12000) * 2
+    : (state.prompt ? 0 : Math.max((state.life || 4000) * 3, 8000));
   if (cap && held > cap && !state.dismissing) {
     state.ticking = false;
     state.tickHandle = null;
@@ -450,6 +583,10 @@ async function boot() {
       if (!btn || btn.hidden) return;
       ev.stopPropagation();
       const i = parseInt(btn.getAttribute("data-i") || "0", 10);
+      if (state.choices) {
+        window.toastChoicePick(i);
+        return;
+      }
       onActionClick(i);
     });
   }

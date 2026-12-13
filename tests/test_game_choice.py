@@ -307,6 +307,39 @@ def test_toast_sizes():
     check("chooser title", content["title"] == "Which game?")
 
 
+def test_toast_hands_the_knob_over():
+    calls = []
+
+    class Host:
+        def dial_choice_open(self, count, best):
+            calls.append(("open", count, best))
+
+        def dial_choice_closed(self):
+            calls.append(("closed",))
+
+    ctl = win.ToastController(Host())
+    ctl._note_choosing([{"label": "A"}, {"label": "B", "best": True}])
+    check("chooser on screen hands the knob over, on the best tile",
+          calls == [("open", 2, 1)], calls)
+    ctl._note_choosing(None)
+    check("chooser gone gives it back", calls[-1] == ("closed",), calls)
+    ctl._note_choosing(None)
+    check("a plain toast after a plain toast says nothing", len(calls) == 2, calls)
+    picked = []
+    ctl._note_choosing([{"label": "A", "best": True}, {"label": "B"}])
+    ctl._action_callbacks = [lambda: picked.append("A"), lambda: picked.append("B")]
+    ctl._generation = 7
+    ctl._on_action(1, gen=6)
+    check("a pick meant for an older chooser is dropped", picked == [], picked)
+    ctl.choice("pick", 1)
+    check("no page yet: the knob press still records that game",
+          picked == ["B"] and calls[-1] == ("closed",), (picked, calls))
+    ctl._on_action(1)
+    check("a second pick finds nothing left to run", picked == ["B"], picked)
+    check("pick settles before the capsule fades",
+          0 < dv.TOAST_PICK_SETTLE_MS < dv.TOAST_PICK_LIFE_MS)
+
+
 if __name__ == "__main__":
     test_hoyo_detection()
     world = World()
@@ -322,6 +355,7 @@ if __name__ == "__main__":
     finally:
         world.restore()
     test_toast_sizes()
+    test_toast_hands_the_knob_over()
     print("\n%d passed, %d failed" % (len(PASS), len(FAIL)))
     if FAIL:
         print("FAILED:", ", ".join(FAIL))

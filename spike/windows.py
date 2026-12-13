@@ -1238,6 +1238,11 @@ class ToastController:
         self._prompt = False
         # Chooser width while a game-pick toast owns the slot, else None.
         self._width = None
+        # True while the game chooser is the toast on screen. The dial knob
+        # walks its tiles for exactly that long.
+        self._choosing = False
+        # Click and knob fallback can both reach _on_action; one wins.
+        self._action_lock = threading.Lock()
         self._action_callbacks = []
         self._on_timeout = None
         self._fading = False
@@ -1347,6 +1352,11 @@ class ToastController:
             ]
             content["w"] = dv.toast_pick_width(len(picks))
             content["life_ms"] = dv.TOAST_PICK_LIFE_MS
+            # The pick turns the line into "Recording started · game".
+            try:
+                content["pick_glyph"] = _toast_content("start", "")["glyph"]
+            except Exception:
+                content["pick_glyph"] = ""
         callbacks = [cb for _label, cb in action_list]
         timeout_cb = on_timeout
         # Posted, not blocking. The first toast of a session is the one that
@@ -1376,6 +1386,7 @@ class ToastController:
         self._prompt = bool(content.get("prompt") or content.get("actions"))
         self._width = content.get("w") if self._prompt else None
         content["gen"] = self._generation
+        self._note_choosing(content.get("choices"))
         if self._window is not None and not _form_alive(self._window):
             self._log("[Toast] window was disposed — building a new one")
             self._window = None
@@ -1690,25 +1701,111 @@ class ToastController:
         if host and hasattr(host, "show"):
             host.call_soon(host.show)
 
-    def _on_action(self, index):
+    def _on_action(self, index, gen=None):
         try:
             i = int(index)
         except (TypeError, ValueError):
             return
-        cbs = list(self._action_callbacks or [])
-        if i < 0 or i >= len(cbs):
-            return
-        callback = cbs[i]
-        # Clear timeout so a late expire doesn't also dismiss after Accept.
-        self._on_timeout = None
-        self._action_callbacks = []
+        with self._action_lock:
+            # Read before anything is queued: the settle below must belong
+            # to this toast, not one that replaced it meanwhile.
+            current = self._generation
+            if gen is not None and gen != current:
+                return
+            cbs = list(self._action_callbacks or [])
+            if i < 0 or i >= len(cbs):
+                return
+            callback = cbs[i]
+            # Clear timeout so a late expire doesn't also dismiss after Accept.
+            self._on_timeout = None
+            self._action_callbacks = []
+        picked = self._choosing
+        self._note_choosing(None)
         if callback:
             try:
                 self._host.call_soon(callback) if hasattr(self._host, "call_soon") else callback()
             except Exception as exc:
                 self._log("[Toast] Action failed: %s" % exc)
         # Hide after the action — Accept/Dismiss both consume the slot.
-        self._start_dismiss()
+        if not picked:
+            self._start_dismiss()
+            return
+        # The chooser plays its pick (tile pulse, the rest fold away, the
+        # status line) before the capsule fades. A newer toast wins.
+        def settle():
+            if current == self._generation and self._showing:
+                self._start_dismiss()
+
+        timer = threading.Timer(dv.TOAST_PICK_SETTLE_MS / 1000.0, settle)
+        timer.daemon = True
+        timer.start()
+
+    def _note_choosing(self, choices):
+        """Hand the dial knob to the chooser, or give it back."""
+        was = self._choosing
+        self._choosing = bool(choices)
+        try:
+            if self._choosing:
+                best = next((i for i, c in enumerate(choices)
+                             if isinstance(c, dict) and c.get("best")), 0)
+                hook = getattr(self._host, "dial_choice_open", None)
+                if hook:
+                    hook(len(choices), best)
+            elif was:
+                hook = getattr(self._host, "dial_choice_closed", None)
+                if hook:
+                    hook()
+        except Exception as exc:
+            self._log("[Toast] dial hand-off failed: %s" % exc)
+
+    def choice(self, verb, index=None):
+        """Dial input for the chooser: focus a tile, pick it, or leave.
+
+        Pick goes through the page so the knob gets the same animation as a
+        click; the page then calls ``action`` like a click does.
+        """
+        if not self._choosing:
+            return
+        try:
+            i = int(index or 0)
+        except (TypeError, ValueError):
+            i = 0
+        # The knob already let go of the chooser on a pick or leave, so the
+        # press must land: without the page, do it without the animation.
+        gen = self._generation
+
+        def fallback():
+            if verb == "pick":
+                self._on_action(i, gen)
+            elif verb == "leave" and gen == self._generation:
+                self._on_expired()
+
+        if not self._window or not self._alive or not self._ready.is_set():
+            fallback()
+            return
+        # The page refuses a call stamped for an older chooser ("stale") and
+        # says "none" when it has no chooser painted yet.
+        scripts = {
+            "focus": "window.toastChoiceFocus(%d, %d)" % (i, gen),
+            "pick": "window.toastChoicePick(%d, %d)" % (i, gen),
+            "leave": "window.toastChoiceLeave(%d)" % gen,
+        }
+        script = scripts.get(verb)
+        if not script:
+            return
+        window = self._window
+
+        def run():
+            try:
+                result = window.evaluate_js(script)
+            except Exception as exc:
+                self._log("[Toast] chooser %s failed: %s" % (verb, exc))
+                result = "none"
+            if result == "none":
+                fallback()
+
+        # evaluate_js deadlocks on the GUI thread. See _off_gui.
+        _off_gui(run)
 
     def _stop_fade_timer(self, dispose=True):
         timer = self._fade_timer
@@ -1864,6 +1961,7 @@ class ToastController:
             timeout_cb = self._on_timeout
             self._on_timeout = None
             self._action_callbacks = []
+            self._note_choosing(None)
             self._showing = False
             self._fading = False
             self._fade_dir = 0
@@ -3076,6 +3174,9 @@ class NebulaWindows:
 
     def overlay_sync(self):
         self.overlay.sync()
+
+    def toast_choice(self, verb, index=None):
+        self.toast.choice(verb, index)
 
     def dial_open(self, payload):
         self.dial.open(payload)

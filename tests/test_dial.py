@@ -905,6 +905,66 @@ def test_painter_holds_up():
           (proc.stdout + proc.stderr)[-500:])
 
 
+def test_knob_drives_the_chooser():
+    """Game chooser up, menu shut: the knob walks tiles, then lets go."""
+    knob = DialKnob(on_log=lambda _msg: None)
+    check("one game is not a chooser", knob.offer_choices(1, 0) is None
+          and not knob.choosing)
+    check("chooser starts on the recording game",
+          knob.offer_choices(2, 0) == 0 and knob.choosing)
+
+    allow, action = knob.handle(down("volume up", 57392))
+    check("clockwise moves to the next game", allow is False
+          and action == {"type": "choice_move", "index": 1})
+    allow, action = knob.handle(down("volume up", 57392))
+    check("held notch does not move again", allow is False and action is None)
+    knob.handle(up("volume up", 57392))
+    allow, action = knob.handle(down("volume up", 57392))
+    check("no tile past the last", allow is False and action is None)
+    knob.handle(up("volume up", 57392))
+    allow, action = knob.handle(down("volume down", 57390))
+    check("anticlockwise walks back", allow is False
+          and action == {"type": "choice_move", "index": 0})
+    knob.handle(up("volume down", 57390))
+    knob.handle(down("volume up", 57392))
+    knob.handle(up("volume up", 57392))
+
+    allow, action = knob.handle(Ev("esc", "down", 1))
+    check("Esc stays with the game", allow is True and action is None)
+    knob.handle(Ev("esc", "up", 1))
+
+    allow, action = knob.handle(down("volume mute", 57376))
+    check("press records the highlighted game", allow is False
+          and action == {"type": "choice_pick", "index": 1})
+    check("menu did not open on that press", knob.phase == "closed")
+    check("one pick lets the knob go", not knob.choosing)
+    allow, _action = knob.handle(up("volume mute", 57376))
+    check("the press's release is swallowed too", allow is False)
+
+    allow, action = knob.handle(down("volume up", 57392))
+    check("volume is the knob's again", allow is True and action is None)
+    knob.handle(up("volume up", 57392))
+
+    knob.offer_choices(3, 2)
+    allow, action = knob.handle(Ev("3", "down", 81, is_keypad=True))
+    check("numpad 3 keeps the current game", allow is False
+          and action == {"type": "choice_dismiss"} and not knob.choosing)
+    knob.handle(Ev("3", "up", 81, is_keypad=True))
+
+    knob.offer_choices(2, 0)
+    knob.end_choices()
+    allow, action = knob.handle(down("volume mute", 57376))
+    check("chooser gone: mute opens the menu",
+          action and action["type"] == "open")
+    knob.handle(up("volume mute", 57376))
+
+    knob2 = DialKnob(on_log=lambda _msg: None)
+    _open(knob2)
+    knob2.offer_choices(2, 0)
+    allow, action = knob2.handle(down("volume up", 57392))
+    check("an open menu keeps the knob", action and action["type"] == "move")
+
+
 def main():
     test_words()
     test_pose()
@@ -917,6 +977,7 @@ def main():
     test_numpad_directions()
     test_numpad_without_keypad_flag()
     test_mouse_choose()
+    test_knob_drives_the_chooser()
     test_hook_pairs()
     test_one_window()
     test_hidden_menu_remembers_the_gap()

@@ -80,6 +80,13 @@ _HELD = (
     "nav_up", "nav_down", "nav_yes", "nav_no",
 )
 
+# What the knob drives while the game chooser is up and the menu is shut.
+# Esc stays with the game.
+_CHOICE_KEYS = (
+    "volume_up", "volume_down", "mute",
+    "nav_up", "nav_down", "nav_yes", "nav_no",
+)
+
 # Nebula Dial Menu v4.dc.html. Opacity finishes first (180ms). The 8px
 # rise finishes at 220ms. Close is both, in 200ms. No overshoot, no row stagger.
 OPEN_FADE_MS = 180
@@ -337,6 +344,10 @@ class DialKnob:
         self._seen = set()
         self._close_token = 0
         self._epoch = 0
+        # Game chooser toast. While it is up and the menu is shut, the knob
+        # walks its tiles instead of the volume. 0 means no chooser.
+        self.choice_count = 0
+        self.choice_index = 0
 
     def handle(self, event):
         """Return ``(allow, action)``. ``allow`` False swallows the key."""
@@ -387,8 +398,67 @@ class DialKnob:
 
     def _owns_repeat(self, kind):
         if self.phase == "closed":
+            if self.choice_count:
+                return kind in _CHOICE_KEYS
             return kind == "mute"
         return kind in _HELD
+
+    def offer_choices(self, count, index=0):
+        """The game chooser is on screen. Returns the highlighted tile.
+
+        Until ``end_choices``, a closed menu hands the knob to the chooser:
+        turn to move between games, press to record the highlighted one,
+        numpad 3 to keep the game already recording. Esc is not taken, so a
+        game's own menu key still works.
+        """
+        with self._lock:
+            try:
+                count = int(count or 0)
+            except (TypeError, ValueError):
+                count = 0
+            if count < 2:
+                self.choice_count = 0
+                self.choice_index = 0
+                return None
+            try:
+                index = int(index or 0)
+            except (TypeError, ValueError):
+                index = 0
+            self.choice_count = count
+            self.choice_index = min(max(index, 0), count - 1)
+            return self.choice_index
+
+    def end_choices(self):
+        """Chooser gone (picked, timed out or replaced). Volume is the knob's again."""
+        with self._lock:
+            self.choice_count = 0
+            self.choice_index = 0
+
+    @property
+    def choosing(self):
+        return self.choice_count > 0
+
+    def _choice_edge(self, kind):
+        if kind in ("volume_up", "nav_down"):
+            delta = 1
+        elif kind in ("volume_down", "nav_up"):
+            delta = -1
+        elif kind in ("mute", "nav_yes"):
+            index = self.choice_index
+            self.choice_count = 0
+            self.choice_index = 0
+            return True, {"type": "choice_pick", "index": index}
+        elif kind == "nav_no":
+            self.choice_count = 0
+            self.choice_index = 0
+            return True, {"type": "choice_dismiss"}
+        else:
+            return False, None
+        nxt = self.choice_index + delta
+        if 0 <= nxt < self.choice_count:
+            self.choice_index = nxt
+            return True, {"type": "choice_move", "index": nxt}
+        return True, None
 
     def point(self, index):
         """Mouse entered a row. Moves the highlight and does not run it."""
@@ -443,6 +513,8 @@ class DialKnob:
                 return True, None
             return False, None
         if self.phase == "closed":
+            if self.choice_count:
+                return self._choice_edge(kind)
             if kind == "mute":
                 self.phase = "open"
                 self.index = 0

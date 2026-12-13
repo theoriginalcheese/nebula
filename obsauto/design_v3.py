@@ -445,6 +445,9 @@ TOAST_PICK_BASE_W = 196
 TOAST_PICK_TILE_W = 172
 TOAST_PICK_MAX = 3
 TOAST_PICK_LIFE_MS = 12000
+# Pick: the chosen tile pulses, the rest fold into it, the status line
+# shows. The capsule fades after this (Nebula Game Chooser.dc.html).
+TOAST_PICK_SETTLE_MS = 640
 
 
 def toast_pick_width(count):

@@ -23,7 +23,10 @@ CAPTURE_KINDS = frozenset({
     "monitor_capture",
 })
 
-STOP_KEY_LINE = 'OBSBasic.StopRecording={"bindings":[{"key":"OBS_KEY_END"}]}'
+# Stop Recording has no key. Nebula used to bind End here, and End was
+# pressed by accident mid-game. Stopping is the dial menu's job now.
+STOP_BINDING = '{"bindings":[]}'
+STOP_KEY_LINE = 'OBSBasic.StopRecording=' + STOP_BINDING
 
 
 def captures_to_deactivate(items):
@@ -53,11 +56,11 @@ def missing_owned_sources(inputs):
     return [name for name in OWNED_CAPTURES if name not in names]
 
 
-def with_stop_hotkey(text):
-    """Point Stop Recording at End. Every other hotkey line stays.
+def without_stop_hotkey(text):
+    """Take every key off Stop Recording. Every other hotkey line stays.
 
-    The binding is written inside ``[Hotkeys]``. A key that already says
-    End is left untouched.
+    The empty binding is written inside ``[Hotkeys]``, so the End key an
+    older Nebula put there is gone. Running it twice changes nothing.
     """
     lines = (text or "").splitlines()
     out = []
@@ -106,8 +109,8 @@ def profile_ini_paths(config_dirs):
     return found
 
 
-def install_stop_hotkey(config_dirs, log=lambda msg: None):
-    """Write the End binding into profile files. OBS must not be running.
+def clear_stop_hotkey(config_dirs, log=lambda msg: None):
+    """Clear the Stop Recording key in profile files. OBS must not be running.
 
     A running OBS saves its own hotkey list on exit and would overwrite
     a file written underneath it.
@@ -120,18 +123,18 @@ def install_stop_hotkey(config_dirs, log=lambda msg: None):
         except OSError as exc:
             log("[OBS] Couldn't read %s: %s" % (path, exc))
             continue
-        updated = with_stop_hotkey(original)
+        updated = without_stop_hotkey(original)
         if updated == original:
             continue
         try:
             with open(path, "w", encoding="utf-8", newline="\n") as fh:
                 fh.write(updated)
         except OSError as exc:
-            log("[OBS] Couldn't write stop hotkey in %s: %s" % (path, exc))
+            log("[OBS] Couldn't clear the stop hotkey in %s: %s" % (path, exc))
             continue
         wrote.append(path)
     if wrote:
-        log("[OBS] Stop recording is End. Other hotkeys were left as they were.")
+        log("[OBS] Stop recording has no hotkey now. Other hotkeys were left as they were.")
     return wrote
 
 
@@ -224,8 +227,8 @@ def apply_obs_layout(obs, log=lambda msg: None):
         obs.call("SetProfileParameter", {
             "parameterCategory": "Hotkeys",
             "parameterName": "OBSBasic.StopRecording",
-            "parameterValue": '{"bindings":[{"key":"OBS_KEY_END"}]}',
+            "parameterValue": STOP_BINDING,
         })
     except Exception as exc:
-        log("[OBS] Stop hotkey was not set on the running profile: %s" % exc)
+        log("[OBS] Stop hotkey was not cleared on the running profile: %s" % exc)
     return True

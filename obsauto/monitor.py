@@ -59,7 +59,7 @@ from . import discord_detect
 from . import audio_routes
 from .window_id import encode_obs_window_id
 from . import mic_policy
-from .obs_layout import apply_obs_layout, install_stop_hotkey
+from .obs_layout import apply_obs_layout, clear_stop_hotkey
 from . import session_detect
 from .audio_detect import AudioKeepAlive
 
@@ -438,9 +438,10 @@ def ensure_obs_running(obs_path, log=lambda msg: None, wait=20.0):
     """
     if is_obs_running():
         return True
-    # The End binding has to be on disk before OBS reads the profile.
-    # A running OBS rewrites that file from its own hotkey list on exit.
-    install_stop_hotkey(obs_config_dirs(obs_path), log=log)
+    # Stop Recording has no key: the old End binding was hit by accident.
+    # The cleared binding has to be on disk before OBS reads the profile;
+    # a running OBS rewrites that file from its own hotkey list on exit.
+    clear_stop_hotkey(obs_config_dirs(obs_path), log=log)
     # Before either launch path. The scheduled task's arguments are fixed
     # at registration time, so the flag-based workaround cannot be passed
     # through schtasks /run. Removing the sentinel covers both paths.

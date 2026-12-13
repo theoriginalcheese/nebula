@@ -71,7 +71,7 @@ and `RESOURCE_DIR` (`sys._MEIPASS` when frozen) only for bundled read-only asset
 | `obsauto/mic_policy.py` | `enforce`, `choose_device`, `zzz_mic_muted` | Never open the AirPod mic; mute mics during ZZZ unless a Discord call is live |
 | `obsauto/audio_routes.py` | `enforce`, `classify`, `plan` | Game, mic, Discord and music/browser on their own tracks; Brave stays muted |
 | `obsauto/window_id.py` | `encode_obs_window_id` | OBS `Title:Class:Exe` escaping, shared so the audio router and the monitor do not import each other |
-| `obsauto/obs_layout.py` | `apply_obs_layout`, `install_stop_hotkey`, `captures_to_deactivate` | On connect, after every update: create Nebula's three capture sources if missing, switch foreign capture sources off without deleting them, and bind Stop Recording to End |
+| `obsauto/obs_layout.py` | `apply_obs_layout`, `clear_stop_hotkey`, `captures_to_deactivate` | On connect, after every update: create Nebula's three capture sources if missing, switch foreign capture sources off without deleting them, and clear any key on Stop Recording (the dial stops it) |
 | `obsauto/linux_plat.py` | `RecycleError`, `send_to_trash`, `is_recyclable`, `idle_seconds`, `foreground` | Headless stand-ins for idle, the foreground window, and a Freedesktop trash. Windows keeps the real bin |
 | `obsauto/update_apply.py` | `apply_downloaded_exe`, `run_apply_window`, `run_from_argv` | Visible updater: waits until Nebula has quit, swaps the exe, starts the new one |
 | `obsauto/moonlight.py` | `start_stream()`, `wait_until_streaming()`, `end_session()` | Launch/control Moonlight via its CLI (soft optional): stream windows, chrome guard, hide/reveal, end session |

@@ -13,7 +13,7 @@ from obsauto.obs_layout import (
     captures_to_deactivate,
     game_capture_audio_fix,
     missing_owned_sources,
-    with_stop_hotkey,
+    without_stop_hotkey,
 )
 
 PASS = []
@@ -76,18 +76,20 @@ def test_stop_hotkey_keeps_the_rest_of_the_profile():
         "[Hotkeys]\n"
         "OBSBasic.SaveReplayBuffer={\"bindings\":[]}\n"
         "OBSBasic.StartRecording={\"bindings\":[{\"key\":\"OBS_KEY_PRINT\"}]}\n"
+        "OBSBasic.StopRecording={\"bindings\":[{\"key\":\"OBS_KEY_END\"}]}\n"
         "\n"
         "[Video]\n"
         "BaseCX=1920\n"
     )
-    updated = with_stop_hotkey(original)
-    check("stop recording is End", STOP_KEY_LINE in updated)
+    updated = without_stop_hotkey(original)
+    check("stop recording has no key", STOP_KEY_LINE in updated)
+    check("the old End binding is gone", "OBS_KEY_END" not in updated)
     check("start recording was not rewritten",
           "OBSBasic.StartRecording=" in updated and "OBS_KEY_PRINT" in updated)
     check("the video section stays", "BaseCX=1920" in updated)
-    check("writing it again changes nothing", with_stop_hotkey(updated) == updated)
+    check("writing it again changes nothing", without_stop_hotkey(updated) == updated)
 
-    fresh = with_stop_hotkey("")
+    fresh = without_stop_hotkey("")
     check("a new profile grows a hotkey section",
           "[Hotkeys]" in fresh and STOP_KEY_LINE in fresh)
 
