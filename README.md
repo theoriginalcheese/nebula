@@ -127,6 +127,8 @@ and `obsauto/mic_policy.py` if yours differs.
   (keeping uncommitted work), ends Nebula without its Quit (Quit stops OBS), starts it
   again and checks the same file is still recording. For two minutes after it starts,
   Nebula takes over a file OBS is already writing for an open game instead of splitting it.
+- **Game icons.** Each game shows its real icon. `python tools/fill_game_icons.py --write`
+  fills in games Nebula hasn't seen run yet, from Steam's own icon or the game's exe.
 
 ## The window
 
