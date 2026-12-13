@@ -234,6 +234,14 @@ def get_idle_duration():
     return 0.0
 
 
+def _same_folder(a, b):
+    """Whether two record paths name the same folder (OBS mixes slashes)."""
+    if not a or not b:
+        return False
+    norm = lambda p: os.path.normcase(os.path.normpath(str(p)))
+    return norm(a) == norm(b)
+
+
 def _process_info(pid):
     try:
         proc = psutil.Process(pid)
@@ -626,6 +634,9 @@ class Monitor:
         self._last_mic_fail_log = 0.0
         self._last_audio_fail_log = 0.0
         self._obs_was_running_at_start = False
+        # Set by start(): until then, a file OBS is already writing may be
+        # picked up instead of split (see _adopt_running_recording).
+        self._adopt_until = None
         # Last clean "in a call" we announced, so the log flips once.
         self._discord_call_open = False
         # More than one game open: ranked candidates from the last scan, the
@@ -651,6 +662,7 @@ class Monitor:
         if self._running:
             return
         self._obs_was_running_at_start = is_obs_running()
+        self._adopt_until = time.monotonic() + self.ADOPT_WINDOW_S
         self._running = True
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
@@ -1683,6 +1695,54 @@ class Monitor:
         with self._obs_lock:
             self._apply_target_locked(target, epoch, hold_recording=hold_recording)
 
+    def _adopt_window_open(self):
+        until = self._adopt_until
+        return until is not None and time.monotonic() <= until
+
+    def _adopt_running_recording(self, target, mode):
+        """Carry on with the file OBS is already writing, after a restart.
+
+        A fresh Monitor tracks nothing, so the first game it sees would go
+        through _stop_current_recording and split a live session in two.
+        Only in the first ADOPT_WINDOW_S after start(), only while nothing is
+        tracked, and only when OBS is writing into this game's own folder.
+        The first definite answer closes the window either way.
+
+        Returns True when picked up, None when OBS could not be asked (the
+        caller retries next tick instead of stopping), False otherwise.
+        """
+        if (target is None or self._recording_target is not None
+                or self._adopt_until is None):
+            return False
+        if not self._adopt_window_open() or mode == "buffer":
+            self._adopt_until = None
+            return False
+        try:
+            status = self.obs.get_record_status() or {}
+            folder_now = (self.obs.get_record_directory()
+                          if status.get("outputActive") else None)
+        except OBSError:
+            return None
+        self._adopt_until = None
+        if not status.get("outputActive") or not _same_folder(folder_now, target[3]):
+            return False
+        _, basename, display_name, folder = target
+        exe = os.path.basename(basename or "").lower()
+        recorded_ms = status.get("outputDuration")
+        self._recording_target = target
+        self._applied_capture = mode
+        self._recording_started_at = time.time() - (
+            float(recorded_ms) / 1000.0
+            if isinstance(recorded_ms, (int, float)) and recorded_ms > 0 else 0.0)
+        # A paused file resumes on activity, as an idle pause would.
+        self._auto_paused = bool(status.get("outputPaused"))
+        self._auto_pause_reason = "idle" if self._auto_paused else None
+        self._hide_display_capture()
+        self.on_state(game=display_name, folder=folder, basename=exe, capture=mode)
+        self.log("[OBS] Picked up the running recording: %s (%s in)."
+                 % (display_name, status.get("outputTimecode") or "?"))
+        return True
+
     def _apply_target_locked(self, target, epoch, *, hold_recording=False):
         mode = self._capture_mode(target[1]) if target is not None else None
         if target == self._recording_target and mode == self._applied_capture:
@@ -1700,6 +1760,10 @@ class Monitor:
                 and self._output_active()):
             self._retarget_live(target)
             return
+
+        adopted = self._adopt_running_recording(target, mode)
+        if adopted is not False:
+            return  # picked up, or OBS could not be asked: retry next tick
 
         prev = self._recording_target
         prev_name = prev[2] if prev else "unknown"
@@ -1806,6 +1870,10 @@ class Monitor:
 
         self._recording_target = target
         self._applied_capture = mode if target is not None else None
+
+    # How long after start() a running OBS file may be picked up. Covers
+    # the first game seen after a restart, including OBS still booting.
+    ADOPT_WINDOW_S = 120.0
 
     # A target change only takes effect once it's been seen this many
     # consecutive polls in a row. Closing a game (especially Unity ones with
@@ -2080,7 +2148,11 @@ class Monitor:
                             and record_status.get("outputActive")):
                         self._hide_display_capture()
                     elif self._recording_target is None:
-                        self._show_desktop_camera()
+                        # Just restarted onto a live file: the game is about
+                        # to be picked up, so don't flash the desktop into it.
+                        if not (record_status.get("outputActive")
+                                and self._adopt_window_open()):
+                            self._show_desktop_camera()
                     elif self._hidden_display:
                         self._restore_display_capture()
                 is_gated = (
