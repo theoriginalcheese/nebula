@@ -23,8 +23,8 @@ from obsauto import design_v3 as dv
 from obsauto import hotkey as hotkey_mod
 from obsauto import replay as replay_mod
 from spike.dial import (
-    DELETE_CONFIRM, DELETE_ROW, ROW_LABELS, DialKnob, background_for_open,
-    pause_label, row_action, status_word,
+    DELETE_CONFIRM, DELETE_ROW, RECORD_ROW, ROW_LABELS, DialKnob,
+    background_for_open, pause_label, record_label, row_action, status_word,
 )
 from spike.windows import NebulaWindows, _run_on_gui
 from obsauto import tray_app
@@ -477,6 +477,7 @@ class NebulaHost:
             offloader=offloader,
             on_record_prompt=self._on_record_prompt,
             on_unknown_app=self._on_unknown_app,
+            on_game_choice=self._on_game_choice,
         )
 
     def on_offload_state(self, pending, reachability=None):
@@ -2134,6 +2135,7 @@ class NebulaHost:
         return {
             "status": status_word(state),
             "pauseLabel": pause_label(state == "paused"),
+            "recordLabel": record_label(state),
             "deleteLabel": DELETE_CONFIRM if armed else ROW_LABELS[DELETE_ROW],
             "deleteArmed": armed,
         }
@@ -2236,6 +2238,8 @@ class NebulaHost:
         status = self.dial_status()
         if index == 1:
             return status["pauseLabel"]
+        if index == RECORD_ROW:
+            return status["recordLabel"]
         if index == DELETE_ROW:
             return status["deleteLabel"]
         if 0 <= index < len(ROW_LABELS):
@@ -2250,10 +2254,148 @@ class NebulaHost:
             self._toggle_pause()
         elif action == "stop":
             self._transport("stop")
-        elif action == "replay":
-            self._save_replay()
+        elif action == "record":
+            self._dial_record()
         elif action == "discard":
             self._discard_recording()
+
+    def _dial_record(self):
+        """Dial row 3: scan for open games now.
+
+        Nothing recording: start the best game (HoYoverse first), or the
+        window in front when no known game is open. Recording: offer the
+        chooser with every open game. The scan is a full classify, so a game
+        the background loop missed gets a second look.
+        """
+        monitor = self.monitor
+        if not self.obs or monitor is None:
+            self._log("[Dial] OBS is not connected - cannot record.")
+            return
+        if self._transport_busy:
+            self._log("[Dial] Busy - record did not run.")
+            return
+        self._transport_busy = True
+
+        def worker():
+            result = {"mode": None, "target": None, "candidates": [],
+                      "problem": None}
+            try:
+                status = self.obs.get_record_status() or {}
+                if status.get("outputActive"):
+                    result["mode"] = "switch"
+                    result["candidates"] = monitor.rescan_games()
+                    result["target"] = monitor._recording_target
+                else:
+                    result["mode"] = "start"
+                    target, candidates = monitor.record_now()
+                    result["target"] = target
+                    result["candidates"] = candidates
+            except Exception as exc:
+                result["problem"] = "%s: %s" % (type(exc).__name__, exc)
+            finally:
+                self.call_soon(lambda r=result: self._dial_record_done(r))
+
+        threading.Thread(target=worker, name="DialRecord", daemon=True).start()
+
+    def _dial_record_done(self, result):
+        self._transport_busy = False
+        target = result.get("target")
+        candidates = result.get("candidates") or []
+        if result.get("problem"):
+            self._log("[Dial] Record failed: %s" % result["problem"])
+            self._toast_safe("error", "Recording", {"title": "Could not record"})
+        elif result.get("mode") == "switch":
+            current = target[1] if target else None
+            if len(candidates) >= 2 or (candidates and current
+                                        and candidates[0][1] != current):
+                self._show_game_choice(candidates, current, switching=True)
+            else:
+                name = target[2] if target else "this game"
+                self._log("[Dial] Only %s is open." % name)
+                self._toast_safe("resume", name, {"title": "Only game open"})
+        elif target is None:
+            self._log("[Dial] No game found to record.")
+            self._toast_safe("error", "Bring the game to the front",
+                             {"title": "No game found"})
+        elif len(candidates) >= 2:
+            self._show_game_choice(candidates, target[1])
+        # A single game: the monitor's own start toast already says so.
+        self._poll_now()
+
+    def _toast_safe(self, event, name, details=None):
+        try:
+            self._windows.toast_replace(event, name, details)
+        except Exception as exc:
+            self._log("[Toast] %s" % exc)
+
+    # Chooser shows at most this many games; the rest are lower ranked.
+    GAME_CHOICE_MAX = 3
+
+    def _on_game_choice(self, candidates, chosen_basename):
+        """Monitor thread: several games are open and the best is recording."""
+        self.call_soon(lambda: self._show_game_choice(
+            candidates, chosen_basename))
+
+    def _show_game_choice(self, candidates, chosen_basename, switching=False):
+        """The chooser toast: one tile per open game, with its real icon.
+
+        The best game is already recording. Ignoring the toast keeps it;
+        a tap on another tile switches the recording to that game.
+        """
+        from obsauto import app_icons
+        games = list(candidates)[:self.GAME_CHOICE_MAX]
+        if chosen_basename and chosen_basename not in {t[1] for t in games}:
+            match = next((t for t in candidates if t[1] == chosen_basename),
+                         None)
+            if match is not None:
+                games[-1] = match
+        choices = []
+        actions = []
+        monitor = self.monitor
+        for target in games:
+            basename, name = target[1], target[2] or target[1]
+            # The real exe icon. The monitor saw the full path this scan;
+            # recording it first means a game Nebula has never drawn before
+            # gets its own icon here, not a monogram.
+            try:
+                path = monitor.exe_path_for(basename) if monitor else None
+                if path:
+                    app_icons.remember(path)
+                icon = app_icons.data_url(basename, name)
+            except Exception as exc:
+                self._log("[Toast] icon for %s: %s" % (basename, exc))
+                icon = ""
+            choices.append({"label": name, "icon": icon,
+                            "best": basename == chosen_basename})
+            actions.append((name, lambda b=basename, n=name: self._pick_game(b, n)))
+        self._log("[Monitor] Chooser: %s" % ", ".join(c["label"] for c in choices))
+        title = "Switch game?" if switching else "Which game?"
+        try:
+            self._windows.toast_replace(
+                "pick", "", {"title": title}, actions=actions,
+                choices=choices)
+        except Exception as exc:
+            self._log("[Toast] %s" % exc)
+
+    def _pick_game(self, basename, name=None):
+        monitor = self.monitor
+        if monitor is None:
+            return
+
+        def worker():
+            ok = False
+            try:
+                ok = monitor.choose_game(basename)
+            except Exception as exc:
+                self._log("[Monitor] Pick failed: %s" % exc)
+            finally:
+                if not ok:
+                    self.call_soon(lambda: self._toast_safe(
+                        "error", name or basename,
+                        {"title": "Could not switch"}))
+                self.call_soon(self._poll_now)
+
+        threading.Thread(target=worker, name="GamePick", daemon=True).start()
 
     def _discard_recording(self):
         """Stop the live recording and move that file to the Recycle Bin.

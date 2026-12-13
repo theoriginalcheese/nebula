@@ -74,9 +74,11 @@ function ensureCfg(cfg) {
   return state.cfg;
 }
 
-function applyTokens(cfg, prompt) {
+function applyTokens(cfg, prompt, width) {
   const root = document.documentElement;
-  const w = prompt ? (cfg.prompt_w || DEFAULT_CFG.prompt_w) : cfg.w;
+  const w = prompt
+    ? (width || cfg.prompt_w || DEFAULT_CFG.prompt_w)
+    : cfg.w;
   const h = prompt ? (cfg.prompt_h || DEFAULT_CFG.prompt_h) : cfg.h;
   root.style.setProperty("--toast-w", w + "px");
   root.style.setProperty("--toast-h", h + "px");
@@ -138,7 +140,65 @@ function seedDust(content) {
   state.dustStyle = style;
 }
 
-function paintActions(actions) {
+function ensureButtons(host, count) {
+  // The two static buttons cover Record / Not now. The chooser can need a
+  // third; extra slots are made once and hidden when unused.
+  for (let i = 0; i < count; i++) {
+    if ($("btn" + i)) continue;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "toast-btn toast-btn-secondary";
+    btn.id = "btn" + i;
+    btn.setAttribute("data-i", String(i));
+    host.appendChild(btn);
+  }
+}
+
+function resetButton(btn, i) {
+  btn.classList.remove("toast-choice", "is-best");
+  btn.classList.toggle("toast-btn-primary", i === 0);
+  btn.classList.toggle("toast-btn-secondary", i !== 0);
+  btn.removeAttribute("title");
+}
+
+function paintChoices(host, choices) {
+  // One tile per open game: real icon + name. The best one is recording.
+  ensureButtons(host, choices.length);
+  host.querySelectorAll(".toast-btn").forEach((btn) => {
+    const i = parseInt(btn.getAttribute("data-i") || "0", 10);
+    const choice = choices[i];
+    if (!choice) {
+      btn.hidden = true;
+      return;
+    }
+    btn.hidden = false;
+    btn.className = "toast-btn toast-choice"
+      + (choice.best ? " toast-btn-primary is-best" : " toast-btn-secondary");
+    btn.title = choice.best
+      ? choice.label + " (recording)"
+      : "Record " + choice.label;
+    btn.textContent = "";
+    if (choice.icon) {
+      const img = document.createElement("img");
+      img.className = "toast-choice-icon";
+      img.alt = "";
+      img.src = choice.icon;
+      btn.appendChild(img);
+    }
+    const name = document.createElement("span");
+    name.className = "toast-choice-name";
+    name.textContent = choice.label || "Game";
+    btn.appendChild(name);
+    if (choice.best) {
+      const dot = document.createElement("span");
+      dot.className = "toast-choice-rec";
+      dot.setAttribute("aria-label", "recording");
+      btn.appendChild(dot);
+    }
+  });
+}
+
+function paintActions(actions, choices) {
   const host = $("actions");
   const list = Array.isArray(actions) ? actions : [];
   state.actions = list;
@@ -148,6 +208,15 @@ function paintActions(actions) {
     return;
   }
   host.hidden = false;
+  if (Array.isArray(choices) && choices.length) {
+    paintChoices(host, choices);
+    return;
+  }
+  host.querySelectorAll(".toast-btn").forEach((btn) => {
+    const i = parseInt(btn.getAttribute("data-i") || "0", 10);
+    resetButton(btn, i);
+    if (i >= 2) btn.hidden = true;
+  });
   list.forEach((entry, i) => {
     const btn = $("btn" + i);
     if (!btn) return;
@@ -171,8 +240,10 @@ function paint(content) {
   const prompt = Boolean(content.prompt) || actions.length > 0;
   state.prompt = prompt;
   toast.classList.toggle("is-ember", tint === "ember");
+  const pick = Array.isArray(content.choices) && content.choices.length > 0;
   toast.classList.toggle("is-prompt", prompt);
-  applyTokens(state.cfg || DEFAULT_CFG, prompt);
+  toast.classList.toggle("is-pick", pick);
+  applyTokens(state.cfg || DEFAULT_CFG, prompt, pick ? content.w : 0);
 
   $("icon").textContent = content.glyph || "";
   $("title").textContent = content.title || "";
@@ -200,7 +271,7 @@ function paint(content) {
     detailEl.hidden = true;
   }
 
-  paintActions(actions);
+  paintActions(actions, content.choices);
   seedDust(content);
   setDrain(1);
 }
@@ -287,6 +358,7 @@ function ensureTicking() {
 
 function lifeFor(content) {
   const cfg = state.cfg || DEFAULT_CFG;
+  if (content && content.life_ms > 0) return content.life_ms;
   const prompt = Boolean(content && (content.prompt || (content.actions || []).length));
   return prompt
     ? (cfg.prompt_life_ms || DEFAULT_CFG.prompt_life_ms)
@@ -369,15 +441,18 @@ async function boot() {
     if (state.prompt) return; // prompt body is not a focus shortcut
     window.pywebview.api.focus_main();
   });
-  ["btn0", "btn1"].forEach((id) => {
-    const btn = $(id);
-    if (!btn) return;
-    btn.addEventListener("click", (ev) => {
+  // Delegated: the chooser adds buttons after boot.
+  const actionsHost = $("actions");
+  if (actionsHost) {
+    actionsHost.addEventListener("click", (ev) => {
+      const btn = ev.target && ev.target.closest
+        ? ev.target.closest(".toast-btn") : null;
+      if (!btn || btn.hidden) return;
       ev.stopPropagation();
       const i = parseInt(btn.getAttribute("data-i") || "0", 10);
       onActionClick(i);
     });
-  });
+  }
 
   try {
     const pending = await window.pywebview.api.consume_pending();

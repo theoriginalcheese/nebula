@@ -1114,10 +1114,11 @@ def _toast_content(event, display_name, details):
     tint_name = {
         "start": "ember", "stop": "ember", "error": "ember",
         "pause": "accent", "resume": "accent", "prompt": "accent",
+        "pick": "accent",
     }.get(event, "accent")
     role = {"start": "start", "stop": "square", "pause": "pause",
             "resume": "resume", "error": "disconnected",
-            "prompt": "start"}.get(event, "start")
+            "prompt": "start", "pick": "start"}.get(event, "start")
     if role in dv.ICONS:
         glyph_key = dv.ICONS[role]
     else:
@@ -1136,6 +1137,7 @@ def _toast_content(event, display_name, details):
         "resume": "Recording resumed",
         "error": "Something went wrong",
         "prompt": "Record again?",
+        "pick": "Which game?",
     }.get(event) or _humanise(event)
     if event == "pause" and isinstance(details, dict) and details.get("reason") == "session":
         title = "Stream ended — paused"
@@ -1234,6 +1236,8 @@ class ToastController:
         self._generation = 0
         self._showing = False
         self._prompt = False
+        # Chooser width while a game-pick toast owns the slot, else None.
+        self._width = None
         self._action_callbacks = []
         self._on_timeout = None
         self._fading = False
@@ -1322,7 +1326,7 @@ class ToastController:
         self._set_renderer_sleep(True)
 
     def replace(self, event, display_name, details=None, actions=None,
-                on_timeout=None):
+                on_timeout=None, choices=None):
         try:
             content = _toast_content(event, display_name, details)
         except Exception as exc:
@@ -1332,6 +1336,17 @@ class ToastController:
         # JS only needs labels; callbacks stay in Python.
         content["actions"] = [label for label, _cb in action_list]
         content["prompt"] = bool(action_list) or event == "prompt"
+        if choices:
+            # Game chooser: one tile per action, with icon and best flag.
+            picks = list(choices)[:len(action_list) or None]
+            content["choices"] = [
+                {"label": str(c.get("label") or ""),
+                 "icon": str(c.get("icon") or ""),
+                 "best": bool(c.get("best"))}
+                for c in picks
+            ]
+            content["w"] = dv.toast_pick_width(len(picks))
+            content["life_ms"] = dv.TOAST_PICK_LIFE_MS
         callbacks = [cb for _label, cb in action_list]
         timeout_cb = on_timeout
         # Posted, not blocking. The first toast of a session is the one that
@@ -1359,6 +1374,7 @@ class ToastController:
         # Track prompt before create/ready — JS may consume_pending and skip
         # _push, which used to leave the HWND at status 60px (buttons clipped).
         self._prompt = bool(content.get("prompt") or content.get("actions"))
+        self._width = content.get("w") if self._prompt else None
         content["gen"] = self._generation
         if self._window is not None and not _form_alive(self._window):
             self._log("[Toast] window was disposed — building a new one")
@@ -1392,7 +1408,7 @@ class ToastController:
         if dial is None:
             return
         if self._showing and _form_alive(self._window):
-            height = TOAST_PROMPT_H if self._prompt else TOAST_H
+            _w, height = self._dims(self._prompt)
             dial.note_toast(height + dv.TOAST_MARGIN)
         else:
             dial.note_toast(0)
@@ -1577,12 +1593,17 @@ class ToastController:
         # there. See _off_gui.
         _off_gui(run)
 
+    def _dims(self, prompt):
+        """(w, h) of the HWND: status, prompt, or the wider game chooser."""
+        if prompt:
+            return (self._width or TOAST_PROMPT_W), TOAST_PROMPT_H
+        return TOAST_W, TOAST_H
+
     def _resize_for_mode(self, prompt):
         """Grow/shrink the warm toast HWND between status and prompt sizes."""
         if not self._window:
             return
-        w = TOAST_PROMPT_W if prompt else TOAST_W
-        h = TOAST_PROMPT_H if prompt else TOAST_H
+        w, h = self._dims(prompt)
         try:
             if hasattr(self._window, "resize"):
                 self._window.resize(w, h)
@@ -1650,8 +1671,7 @@ class ToastController:
         # move() goes through GetDpiForWindow and has put the toast off the
         # bottom of a mixed-DPI desktop. The primary is the one target that
         # measured exact; never aim at the cursor's monitor here.
-        w = TOAST_PROMPT_W if self._prompt else TOAST_W
-        h = TOAST_PROMPT_H if self._prompt else TOAST_H
+        w, h = self._dims(self._prompt)
         x, y = _corner_physical(w, h, 0)
         _place_physical(self._window, x, y, self._host)
 
@@ -1869,6 +1889,7 @@ class ToastController:
             # Shrink back to status size so the next non-prompt event isn't
             # sitting in a tall empty HWND.
             self._prompt = False
+            self._width = None
             try:
                 self._resize_for_mode(False)
             except Exception:
@@ -3030,10 +3051,10 @@ class NebulaWindows:
         atexit.register(self._atexit_teardown)
 
     def toast_replace(self, event, display_name, details=None, actions=None,
-                      on_timeout=None):
+                      on_timeout=None, choices=None):
         self.toast.replace(
             event, display_name, details,
-            actions=actions, on_timeout=on_timeout,
+            actions=actions, on_timeout=on_timeout, choices=choices,
         )
 
     def overlay_show(self):

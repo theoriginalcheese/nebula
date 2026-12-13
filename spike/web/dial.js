@@ -107,6 +107,11 @@ function setPauseLabel(text) {
   if (label) label.textContent = text || "Pause recording";
 }
 
+function setRecordLabel(text) {
+  const label = document.querySelector('[data-i="3"] .label');
+  if (label) label.textContent = text || "Record a game";
+}
+
 function setDeleteLabel(text, armed) {
   const row = document.querySelector('[data-i="4"]');
   if (!row) return;
@@ -136,6 +141,7 @@ function highlight(index, instant) {
 function applyChrome(payload) {
   setStatus(payload.status);
   setPauseLabel(payload.pauseLabel);
+  setRecordLabel(payload.recordLabel);
   setDeleteLabel(payload.deleteLabel, payload.deleteArmed);
   highlight(payload.index || 0, true);
 }
@@ -185,6 +191,7 @@ function dialStatus(payload) {
   if (!payload) return;
   setStatus(payload.status);
   setPauseLabel(payload.pauseLabel);
+  setRecordLabel(payload.recordLabel);
   setDeleteLabel(payload.deleteLabel, payload.deleteArmed);
 }
 window.dialStatus = dialStatus;

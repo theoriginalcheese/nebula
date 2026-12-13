@@ -94,6 +94,20 @@ class Monitor:
     def clear_hold_off(self):
         self._hold_off = False
 
+    # Dial row 3 (Record a game / Switch game).
+    candidates = ()
+    started = None
+
+    def rescan_games(self):
+        self.notes.append("rescan")
+        return list(self.candidates)
+
+    def record_now(self):
+        self.notes.append("record_now")
+        found = list(self.candidates)
+        self.started = found[0] if found else None
+        return self.started, found
+
 
 class Replay:
     def __init__(self, armed=True):
@@ -163,18 +177,53 @@ def test_rows_do_their_own_job():
     check("stop holds off a restart", mon._hold_off is True)
     check("stop does not start", "start" not in obs.calls)
 
+    # Row 3 no longer saves a replay; it scans for games.
     replay = Replay(armed=True)
     box.replay = replay
-    try:
-        box._dial_run(3)
-    except RuntimeError:
-        pass
-    check("save replay asks the buffer once", replay.saves == 1)
+    toasts = []
+    box._windows = type("W", (), {"toast_replace": staticmethod(
+        lambda *a, **k: toasts.append((a, k)))})()
+    zzz = (1, "zenlesszonezero.exe", "Zenless Zone Zero", "x")
+    adcap = (2, "adventure-capitalist.exe", "AdVenture Capitalist", "y")
 
-    box.replay = Replay(armed=False)
+    obs.calls.clear()
+    obs.active = False
+    mon.notes.clear()
+    mon.candidates = (zzz, adcap)
     box._dial_run(3)
-    check("an unarmed buffer is not saved",
-          any("Nothing armed" in line for line in box.logs), box.logs[-1:])
+    settle(box)
+    check("record row never saves a replay", replay.saves == 0)
+    check("idle record row starts the best game",
+          "record_now" in mon.notes and mon.started == zzz, mon.notes)
+    check("two games open shows the chooser",
+          any(a[0] == "pick" and len(k.get("choices") or []) == 2
+              for a, k in toasts), toasts)
+    check("chooser marks the recording game best",
+          any(a[0] == "pick" and k["choices"][0]["best"]
+              and not k["choices"][1]["best"] for a, k in toasts))
+
+    toasts.clear()
+    mon.notes.clear()
+    mon.candidates = ()
+    box._dial_run(3)
+    settle(box)
+    check("no game found says so",
+          any(a[0] == "error" for a, k in toasts), toasts)
+
+    toasts.clear()
+    mon.notes.clear()
+    obs.active = True
+    mon._recording_target = zzz
+    mon.candidates = (zzz, adcap)
+    box._dial_run(3)
+    settle(box)
+    check("while recording the row rescans, never starts",
+          mon.notes == ["rescan"] and "start" not in obs.calls, mon.notes)
+    check("while recording it offers the switch chooser",
+          any(a[0] == "pick" and a[2].get("title") == "Switch game?"
+              for a, k in toasts), toasts)
+    mon._recording_target = ("zenless", "zenlesszonezero.exe",
+                             "Zenless Zone Zero")
 
 
 def test_stop_cannot_start():

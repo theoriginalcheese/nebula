@@ -438,6 +438,19 @@ TOAST_TINTS = {
     "prompt": ACCENT,
 }
 TOAST_PROMPT_LIFE_MS = 15000
+# Game chooser: the same 60px T-ROW, wider. Chip + "Which game?" take the
+# base, then one icon-and-name tile per open game (at most three). The best
+# game is already recording, so the drain is a countdown to "keep it".
+TOAST_PICK_BASE_W = 196
+TOAST_PICK_TILE_W = 172
+TOAST_PICK_MAX = 3
+TOAST_PICK_LIFE_MS = 12000
+
+
+def toast_pick_width(count):
+    """Chooser width for ``count`` game tiles (clamped to 2..TOAST_PICK_MAX)."""
+    n = max(2, min(TOAST_PICK_MAX, int(count or 0)))
+    return TOAST_PICK_BASE_W + n * TOAST_PICK_TILE_W
 # Soft dust near the icon chip - (dx, dy, radius_px, base_alpha) relative to
 # the chip centre. Animated on the toast surface only (own toplevel; free).
 # Specks from Nebula Toast Row. (dx, dy, radius, alpha). The row places
@@ -460,6 +473,7 @@ TOAST_DUST_STYLE = {
     "resume": "rise",      # lift and brighten
     "error": "scatter",    # jittery, uneven
     "prompt": "orbit",     # calm circular wander, kept off the buttons
+    "pick": "orbit",       # chooser: same calm wander as a prompt
 }
 # Which end of the capsule the constellation lives on. Action flavours hug
 # the icon; calmer ones float at the trailing end so the toast feels alive

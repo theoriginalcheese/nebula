@@ -849,7 +849,8 @@ def test_shell_on_disk():
     css = open(os.path.join(root, "spike", "web", "dial.css"), encoding="utf-8").read()
     check("start path copied", "M14 4h6v6M20 4l-8 8" in html)
     check("pause path copied", "M8 5v14M16 5v14" in html)
-    check("save path copied", "M5 4h11l3 3v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4z" in html)
+    check("record ring drawn", '<circle cx="12" cy="12" r="3.2">' in html)
+    check("save replay row is gone", "Save replay" not in html)
     check("stop and delete are on the menu",
           "Stop recording" in html and "Delete this clip" in html)
     check("five rows", html.count('class="row"') == 5)

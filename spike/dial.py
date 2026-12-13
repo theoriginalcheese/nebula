@@ -108,11 +108,14 @@ POOL = (
 
 # Five, not six. Stop keeps the file. Delete bins the one being recorded,
 # and only after a second press. A sixth row would only lengthen the menu.
+# Row 3 was Save replay, which went unused. It is now a manual record: it
+# scans for open games and starts the best one, or, while recording, offers
+# the game chooser.
 ROWS = (
     ("show", "Start Nebula"),
     ("pause", "Pause recording"),
     ("stop", "Stop recording"),
-    ("replay", "Save replay"),
+    ("record", "Record a game"),
     ("discard", "Delete this clip"),
 )
 ROW_COUNT = len(ROWS)
@@ -143,6 +146,16 @@ def pause_label(output_paused):
     if output_paused:
         return "Resume recording"
     return "Pause recording"
+
+
+RECORD_ROW = next(i for i, (action, _label) in enumerate(ROWS) if action == "record")
+
+
+def record_label(hero_state):
+    """Row 3. Start a game when idle; offer the chooser while recording."""
+    if hero_state in ("recording", "paused"):
+        return "Switch game"
+    return "Record a game"
 
 
 def unit_ease(t):

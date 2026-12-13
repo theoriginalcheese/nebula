@@ -99,6 +99,33 @@ HOOK_BLOCKED_EXES = frozenset({"cs2.exe"})
 WINDOW_CAPTURE_WGC = 2
 WINDOW_PRIORITY_EXE = 2
 
+# HoYoverse games win whenever more than one game is open. Matched by exe,
+# by install path (HoYoPlay puts every title under a HoYoverse folder) and by
+# display name, so a renamed or newly released title still counts.
+HOYO_EXES = frozenset({
+    "zenlesszonezero.exe", "genshinimpact.exe", "yuanshen.exe",
+    "starrail.exe", "bh3.exe",
+})
+HOYO_PATH_HINTS = ("hoyoverse", "mihoyo", "hoyoplay", "cognosphere")
+HOYO_NAME_HINTS = ("zenless", "genshin", "honkai", "star rail")
+# Launchers live in the same folders and are never the game.
+HOYO_LAUNCHERS = frozenset({"hyp.exe", "hoyoplay.exe", "launcher.exe",
+                            "hyplauncher.exe"})
+
+
+def is_hoyo_game(basename, exe_path=None, display_name=None):
+    """True for a HoYoverse game (ZZZ, Genshin, Star Rail, Honkai)."""
+    base = (basename or os.path.basename(exe_path or "")).lower()
+    if not base or base in HOYO_LAUNCHERS:
+        return False
+    if base in HOYO_EXES:
+        return True
+    path = (exe_path or "").lower()
+    if any(hint in path for hint in HOYO_PATH_HINTS):
+        return True
+    name = (display_name or "").lower()
+    return any(hint in name for hint in HOYO_NAME_HINTS)
+
 # Apps whose recording should track a live *session*, not just the process
 # being open. For a normal game, "process has a window" == "should record".
 # For a streaming client like Moonlight, the app stays open at its host-list
@@ -533,7 +560,7 @@ class Monitor:
 
     def __init__(self, obs_client, classifier, config, on_log=None, on_state=None, on_notify=None,
                  on_connection_change=None, offloader=None, on_record_prompt=None,
-                 on_unknown_app=None):
+                 on_unknown_app=None, on_game_choice=None):
         self.obs = obs_client
         self.classifier = classifier
         self.config = config
@@ -600,6 +627,21 @@ class Monitor:
         self._obs_was_running_at_start = False
         # Last clean "in a call" we announced, so the log flips once.
         self._discord_call_open = False
+        # More than one game open: ranked candidates from the last scan, the
+        # game the user picked on the chooser toast (sticky until it exits),
+        # the set we last offered so the chooser shows once per set, and a
+        # throttled cache of "a HoYoverse game outranks what is recording".
+        self._last_candidates = []
+        self._exe_paths = {}
+        self._user_pick = None
+        self._choice_offered_key = None
+        self._choice_offered_at = 0.0
+        self._preempt_cache = None
+        self._preempt_checked_at = 0.0
+        # The loop and the dial/chooser worker threads all scan. One at a
+        # time, so scene-hint, foreground and unknown-app state stay sane.
+        self._scan_lock = threading.RLock()
+        self.on_game_choice = on_game_choice or (lambda *a, **k: None)
 
     def log(self, msg):
         self.on_log(msg)
@@ -901,6 +943,7 @@ class Monitor:
         # cannot live in games.json - that file syncs across machines and a
         # path does not. See obsauto/app_icons.py.
         app_icons.remember(exe_path)
+        self._exe_paths[basename] = exe_path
         folder = game_folder_under(self.config["recording_root"], display_name)
         return (pid, basename, display_name, folder)
 
@@ -937,11 +980,21 @@ class Monitor:
         falls through to the normal idle and stop rules.
         """
         if in_discord_call and self._recording_target is not None:
+            # A second game in front is not a switch while the recorded one
+            # is still open: alt-tabbing to an idle game mid-call used to
+            # retarget the file onto it. Only a game that outranks this one
+            # (HoYoverse, or the one picked on the chooser) takes over.
+            if game_still_running:
+                better = self._outranking_target()
+                return (better or self._recording_target), True
             candidate = self._find_new_game_target()
             if candidate is not None:
                 return candidate, True
             return self._recording_target, True
         if game_still_running:
+            better = self._outranking_target()
+            if better is not None:
+                return better, False
             return self._recording_target, False
         if is_idle:
             return None, False
@@ -1132,62 +1185,317 @@ class Monitor:
         return None
 
     def _find_new_game_target(self, peek_only=False):
-        """Pick a game to lock onto: prefer the foreground window, falling
-        back to scanning all visible windows if the foreground one isn't a
-        classified game (e.g. a launcher briefly has focus while the game
-        itself is still loading). A session-gated app (Moonlight) is only
-        picked up once its session is actually live, so we don't start
-        recording its idle host-list menu.
+        """The best game to lock onto, or None. See ``_game_candidates``."""
+        candidates = self._game_candidates(peek_only=peek_only)
+        return candidates[0] if candidates else None
+
+    def _game_candidates(self, peek_only=False):
+        """Every open game, best first.
+
+        Looks at the foreground window, then every visible window, so a
+        launcher with focus while the game loads still finds the game. A
+        session-gated app (Moonlight) only counts once its session is live.
+
+        Ranking: the game picked on the chooser toast, then HoYoverse games,
+        then the foreground game, then the order the windows were found.
 
         ``peek_only`` (UI thread): classify from cache only — no Steam scan,
         no network, and no manual-review queueing.
         """
+        with self._scan_lock:
+            return self._game_candidates_locked(peek_only)
+
+    def _game_candidates_locked(self, peek_only):
         classify = self.classifier.peek if peek_only else self.classifier.classify
         pending_unknown = None
+        found = []
+        seen = set()
+        fg_basename = None
         fg = get_foreground_window_info()
         if fg:
             pid, exe_path, proc_name, title, cls = fg
             result, display_name = classify(exe_path, proc_name)
-            if result == "game" and self._recording_gate_open(os.path.basename(exe_path).lower()):
-                return self._make_target(pid, exe_path, display_name)
-            if result == "unknown" and not peek_only:
+            basename = os.path.basename(exe_path or "").lower()
+            if result == "game" and self._recording_gate_open(basename):
+                found.append(self._make_target(pid, exe_path, display_name))
+                seen.add(basename)
+                fg_basename = basename
+            elif result == "unknown" and not peek_only:
                 hint = self._scene_display_hint()
-                if hint:
+                if hint and self._recording_gate_open(basename):
                     scene, _known_basename = hint
-                    basename = os.path.basename(exe_path).lower()
-                    if self._recording_gate_open(basename):
-                        key = (scene, proc_name)
-                        if key != self._last_scene_hint:
-                            self._last_scene_hint = key
-                            self.log(f"[Monitor] Scene '{scene}' names a known "
-                                     f"game - recording {scene} "
-                                     f"({basename} unclassified).")
-                        return self._make_target(pid, exe_path, scene)
-            # Nothing to record here, but the idle hero says what it is looking
-            # at rather than a bare "no game detected" (6.6). Reported only when
-            # it changes - this loop runs once a second.
-            # Never report ourselves. Alt-tabbing to Nebula makes Nebula the
-            # foreground window, and "Foreground: Nebula.exe - classified as
-            # not a game" is both useless and slightly absurd: the line is
-            # meant to explain what Nebula is looking at instead of a game.
-            # OBS is excluded for the same reason - Nebula launched it.
-            if (proc_name and proc_name != self._last_foreground
-                    and proc_name.lower() not in self.SELF_PROCESSES):
-                self._last_foreground = proc_name
-                self.on_state(foreground=(proc_name, result))
-            # Don't ask yet. A known game may still be visible behind this
-            # window, and the question should be about the game, not Discord.
-            if result == "unknown" and not peek_only and exe_path:
-                pending_unknown = (exe_path, proc_name, title)
+                    key = (scene, proc_name)
+                    if key != self._last_scene_hint:
+                        self._last_scene_hint = key
+                        self.log(f"[Monitor] Scene '{scene}' names a known "
+                                 f"game - recording {scene} "
+                                 f"({basename} unclassified).")
+                    found.append(self._make_target(pid, exe_path, scene))
+                    seen.add(basename)
+                    fg_basename = basename
+            if fg_basename is None:
+                # Nothing to record here, but the idle hero says what it is
+                # looking at rather than a bare "no game detected" (6.6).
+                # Reported only when it changes - this loop runs once a
+                # second. Never report Nebula itself or the OBS it launched.
+                if (proc_name and proc_name != self._last_foreground
+                        and proc_name.lower() not in self.SELF_PROCESSES):
+                    self._last_foreground = proc_name
+                    self.on_state(foreground=(proc_name, result))
+                # Don't ask yet. A known game may still be visible behind
+                # this window, and the question should be about the game,
+                # not Discord.
+                if result == "unknown" and not peek_only and exe_path:
+                    pending_unknown = (exe_path, proc_name, title)
 
         for pid, exe_path, proc_name, title, cls in list_visible_windows():
+            basename = os.path.basename(exe_path or "").lower()
+            if basename in seen:
+                continue
             result, display_name = classify(exe_path, proc_name)
-            if result == "game":
-                if self._recording_gate_open(os.path.basename(exe_path).lower()):
-                    return self._make_target(pid, exe_path, display_name)
-        if pending_unknown:
+            if result == "game" and self._recording_gate_open(basename):
+                found.append(self._make_target(pid, exe_path, display_name))
+                seen.add(basename)
+        if not found and pending_unknown:
             self._ask_about_unknown(*pending_unknown)
-        return None
+
+        if self._user_pick and self._user_pick not in seen and not peek_only:
+            self.log(f"[Monitor] {self._user_pick} closed - picking games "
+                     f"automatically again.")
+            self._user_pick = None
+        order = {t[1]: i for i, t in enumerate(found)}
+        ranked = sorted(found, key=lambda t: (
+            t[1] != self._user_pick,
+            not self._is_hoyo_target(t),
+            t[1] != fg_basename,
+            order[t[1]],
+        ))
+        if not peek_only:
+            self._last_candidates = ranked
+        return ranked
+
+    def _is_hoyo_target(self, target):
+        if target is None:
+            return False
+        return is_hoyo_game(target[1], self._exe_paths.get(target[1]),
+                            target[2])
+
+    PREEMPT_SCAN_SECONDS = 3.0
+
+    def _outranking_target(self):
+        """A HoYoverse game that should take over the current recording.
+
+        Only while the current game is not HoYoverse and was not picked by
+        hand. Scanned every few seconds from the classifier cache, and the
+        answer is held between scans so the debounce sees it every tick.
+        """
+        current = self._recording_target
+        if current is None:
+            return None
+        if current[1] == self._user_pick or self._is_hoyo_target(current):
+            self._preempt_cache = None
+            return None
+        now = time.time()
+        if now - self._preempt_checked_at < self.PREEMPT_SCAN_SECONDS:
+            cached = self._preempt_cache
+            if cached is not None and _process_info(cached[0])[0] is None:
+                self._preempt_cache = None
+            return self._preempt_cache
+        self._preempt_checked_at = now
+        self._preempt_cache = None
+        for pid, exe_path, proc_name, title, cls in list_visible_windows():
+            basename = os.path.basename(exe_path or "").lower()
+            if basename == current[1] or not is_hoyo_game(basename, exe_path):
+                continue
+            result, display_name = self.classifier.peek(exe_path, proc_name)
+            if result != "game" or not self._recording_gate_open(basename):
+                continue
+            if not is_hoyo_game(basename, exe_path, display_name):
+                continue
+            self._preempt_cache = self._make_target(pid, exe_path, display_name)
+            self.log(f"[Monitor] {display_name} is open - HoYoverse games "
+                     f"take priority over {current[2]}.")
+            break
+        return self._preempt_cache
+
+    def _maybe_offer_choice(self, target):
+        """After a start: if other games are open too, offer the chooser.
+
+        Once per set of open games, so it does not nag every tick. The best
+        game is already recording, so ignoring the toast keeps it.
+        """
+        if target is None or self._recording_target != target:
+            return
+        if self._user_pick == target[1]:
+            return
+        try:
+            candidates = self._game_candidates(peek_only=True)
+        except Exception as exc:
+            self.log(f"[Monitor] Game scan for the chooser failed: {exc}")
+            return
+        if target[1] not in {t[1] for t in candidates}:
+            candidates = [target] + candidates
+        if len(candidates) < 2:
+            self._choice_offered_key = None
+            return
+        key = frozenset(t[1] for t in candidates)
+        if key == self._choice_offered_key:
+            return
+        self._choice_offered_key = key
+        self._choice_offered_at = time.time()
+        self._last_candidates = list(candidates)
+        self.log("[Monitor] %d games open (%s) - recording %s, chooser "
+                 "offered." % (len(candidates),
+                               ", ".join(t[2] for t in candidates), target[2]))
+        try:
+            self.on_game_choice(list(candidates), target[1])
+        except Exception as exc:
+            self.log(f"[Monitor] Chooser failed: {exc}")
+
+    # Matches design_v3.TOAST_PICK_LIFE_MS plus hover slack: while the
+    # chooser can still be on screen, its game list follows what is open.
+    CHOICE_LIVE_SECONDS = 20.0
+
+    def _forget_stale_choice(self):
+        """Per tick: drop a pick whose game exited, and the offered set once
+        nothing records, so the same games after a restart are offered again."""
+        if self._user_pick and not self._basename_running(self._user_pick):
+            self.log(f"[Monitor] {self._user_pick} closed - picking games "
+                     f"automatically again.")
+            self._user_pick = None
+        if self._recording_target is None:
+            self._choice_offered_key = None
+
+    def _refresh_choice(self):
+        """Keep an on-screen chooser honest: re-offer if a game opened or closed."""
+        self._forget_stale_choice()
+        if not self._choice_offered_key or self._recording_target is None:
+            return
+        if time.time() - self._choice_offered_at > self.CHOICE_LIVE_SECONDS:
+            return
+        try:
+            candidates = self._game_candidates(peek_only=True)
+        except Exception:
+            return
+        target = self._recording_target
+        if target[1] not in {t[1] for t in candidates}:
+            candidates = [target] + candidates
+        key = frozenset(t[1] for t in candidates)
+        if key == self._choice_offered_key:
+            return
+        self._choice_offered_key = key
+        if len(candidates) < 2:
+            return
+        self._choice_offered_at = time.time()
+        self._last_candidates = list(candidates)
+        self.log("[Monitor] Open games changed - chooser updated (%s)."
+                 % ", ".join(t[2] for t in candidates))
+        try:
+            self.on_game_choice(list(candidates), target[1])
+        except Exception as exc:
+            self.log(f"[Monitor] Chooser failed: {exc}")
+
+    def exe_path_for(self, basename):
+        """The full path last seen for this game, for its real icon."""
+        return self._exe_paths.get((basename or "").lower())
+
+    def choose_game(self, basename):
+        """The user picked a game on the chooser. Blocking: call off the UI.
+
+        The pick sticks until that game exits, so a HoYoverse game does not
+        take the recording straight back.
+        """
+        needle = (basename or "").lower()
+        target = next((t for t in self._last_candidates if t[1] == needle),
+                      None)
+        if target is None or _process_info(target[0])[0] is None:
+            target = next((t for t in self._game_candidates()
+                           if t[1] == needle), None)
+        if target is None:
+            self.log(f"[Monitor] Picked {needle}, but it is not open any more.")
+            return False
+        with self._obs_lock:
+            current = self._recording_target
+            if (current is not None and current[1] == needle
+                    and self._output_active()):
+                self._user_pick = needle
+                self._preempt_cache = None
+                self.log(f"[Monitor] Keeping {target[2]} (picked).")
+                return True
+            self.log(f"[Monitor] Switching to {target[2]} (picked).")
+            self.clear_hold_off()
+            self.clear_reopen_cooldown()
+            self._pending_target = _UNSET
+            self._pending_count = 0
+            if current == target:
+                self._recording_target = None
+            # In a Discord call the file keeps rolling, as it does for any
+            # switch there; otherwise the picked game gets a fresh file.
+            self._apply_target(target, hold_recording=self._discord_call_open)
+            ok = self._recording_target == target
+            if ok:
+                self._user_pick = needle
+                self._preempt_cache = None
+            else:
+                self.log(f"[Monitor] Could not switch to {target[2]}.")
+        return ok
+
+    def _foreground_target(self):
+        """Dial fallback: the app in front, when no known game is open."""
+        fg = get_foreground_window_info()
+        if not fg:
+            return None
+        pid, exe_path, proc_name, title, cls = fg
+        basename = os.path.basename(exe_path or "").lower()
+        if (not basename or basename in self.SELF_PROCESSES
+                or basename in ("explorer.exe", "searchhost.exe",
+                                "shellexperiencehost.exe",
+                                "startmenuexperiencehost.exe")):
+            return None
+        _result, display_name = self.classifier.peek(exe_path, proc_name)
+        label = display_name or _review_label(title, basename)
+        return self._make_target(pid, exe_path, label)
+
+    def rescan_games(self):
+        """Dial: a full scan for open games right now, best first."""
+        self.log("[Monitor] Manual game scan.")
+        return self._game_candidates()
+
+    def record_now(self):
+        """Dial: scan for games and start recording the best one.
+
+        Blocking: call off the UI thread. Clears a manual-stop hold-off and
+        the reopen cooldown, because pressing Record is the user's answer.
+        Falls back to the foreground app when no known game is found.
+        Returns ``(target or None, candidates)``.
+        """
+        candidates = self.rescan_games()
+        target = candidates[0] if candidates else self._foreground_target()
+        if target is None:
+            self.log("[Monitor] Manual record: no game found.")
+            return None, candidates
+        if not candidates:
+            self.log(f"[Monitor] Manual record: no known game - recording "
+                     f"the window in front ({target[2]}).")
+        with self._obs_lock:
+            self.clear_hold_off()
+            self.clear_reopen_cooldown()
+            self._pending_target = _UNSET
+            self._pending_count = 0
+            # The loop may have started this game while we waited for the
+            # lock. Restarting would split a file that is seconds old.
+            if target == self._recording_target and self._output_active():
+                self.log(f"[Monitor] Manual record: {target[2]} is already "
+                         f"recording.")
+            else:
+                if target == self._recording_target:
+                    self._recording_target = None
+                self._apply_target(target)
+        if len(candidates) >= 2:
+            self._choice_offered_key = frozenset(t[1] for t in candidates)
+            self._choice_offered_at = time.time()
+        return (target if self._recording_target == target else None,
+                candidates)
 
     def _ask_about_unknown(self, exe_path, proc_name, title):
         """Ask once about the foreground app. Other windows stay quiet.
@@ -1827,6 +2135,7 @@ class Monitor:
                 )
 
                 self._refresh_hold_off()
+                self._refresh_choice()
 
                 if target == self._recording_target:
                     if (target is not None and obs_ready
@@ -1868,6 +2177,7 @@ class Monitor:
                                                    hold_recording=hold_recording)
                                 self._pending_target = _UNSET
                                 self._pending_count = 0
+                                self._maybe_offer_choice(target)
                             elif target is not None:
                                 # Debounce is satisfied but OBS is still
                                 # booting — show the game and retry next tick.
