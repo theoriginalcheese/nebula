@@ -123,6 +123,10 @@ and `obsauto/mic_policy.py` if yours differs.
 - **Game chooser.** When two or three games are open, Nebula records the best one
   (HoYoverse first) and a toast shows each game with its icon. Click a tile, or turn and
   press the dial knob, to record another; leave it and the best one carries on.
+- **Restart mid-recording.** `python tools/restart_nebula.py --update` pulls GitHub main
+  (keeping uncommitted work), ends Nebula without its Quit (Quit stops OBS), starts it
+  again and checks the same file is still recording. For two minutes after it starts,
+  Nebula takes over a file OBS is already writing for an open game instead of splitting it.
 
 ## The window
 

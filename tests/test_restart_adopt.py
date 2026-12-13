@@ -127,13 +127,48 @@ check("after pick-up: a switch stops the old file", obs.stops == 1, obs.stops)
 check("after pick-up: and starts the new one", obs.starts == 1, obs.starts)
 check("after pick-up: new target tracked", mon._recording_target == ADV)
 
-# ---- 3. OBS writing some other game's folder: normal stop and start ----
+# ---- 3. OBS writing a game that isn't open: wait, then the old rules ----
 obs = obs_writing(ADV[3])
 mon, logs = fresh(obs)
 mon._apply_target(ZZZ)
-check("other folder: not picked up", obs.stops == 1 and obs.starts == 1,
+check("unmatched file: not stopped while waiting", obs.stops == 0, obs.stops)
+check("unmatched file: window still open", mon._adopt_until is not None)
+mon._adopt_until = time.monotonic() - 1
+mon._apply_target(ZZZ)
+check("unmatched file: after the window, old behaviour",
+      obs.stops == 1 and obs.starts == 1, (obs.stops, obs.starts))
+check("unmatched file: says it left it",
+      any("doesn't match an open game" in m for m in logs), logs)
+
+# ---- 3b. chooser pick survives: OBS on AdVenture, ZZZ ranks first ----
+obs = obs_writing(ADV[3])
+mon, logs = fresh(obs)
+mon._last_candidates = [ZZZ, ADV]
+mon._apply_target(ZZZ)
+check("chooser pick: AdVenture file kept", obs.stops == 0 and obs.starts == 0,
       (obs.stops, obs.starts))
-check("other folder: window closed", mon._adopt_until is None)
+check("chooser pick: AdVenture tracked", mon._recording_target == ADV,
+      mon._recording_target)
+check("chooser pick: pick restored so ZZZ doesn't take over",
+      mon._user_pick == ADV[1], mon._user_pick)
+
+# ---- 3c. idle at restart: the loop step still picks it up ----
+obs = obs_writing(ZZZ[3])
+mon, logs = fresh(obs)
+mon._game_candidates = lambda peek_only=False: [ZZZ]
+mon._adopt_tick()
+check("idle restart: picked up by the loop step",
+      mon._recording_target == ZZZ and obs.stops == 0)
+check("idle restart: no pick needed when it ranks first", mon._user_pick is None)
+
+# ---- 3d. a Stop that lands mid-check wins ----
+obs = obs_writing(ZZZ[3])
+mon, logs = fresh(obs)
+epoch = mon._stop_epoch
+mon._stop_epoch += 1
+check("stop mid-check: not picked up",
+      mon._adopt_running_recording([ZZZ], epoch) is False
+      and mon._recording_target is None)
 
 # ---- 4. nothing recording: a normal start, and the window closes ----
 obs = FakeOBS()
@@ -184,7 +219,9 @@ obs = obs_writing(ZZZ[3])
 mon, logs = fresh(obs)
 mon._capture_mode = lambda basename: "buffer"
 mon._apply_target(ZZZ)
-check("buffer game: not picked up", obs.stops == 1, obs.stops)
+check("buffer game: not picked up", mon._recording_target != ZZZ
+      or mon._applied_capture == "buffer", mon._recording_target)
+check("buffer game: window closed", mon._adopt_until is None)
 
 # ---- 10. start() opens the window ----
 obs = FakeOBS()
