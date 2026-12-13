@@ -36,6 +36,22 @@ def test_plan_parks_cs2_once_and_films_its_window():
     check("window capture stays on while parked", again["window_enabled"] is True)
 
 
+def test_plan_parks_roblox_and_films_its_window():
+    window = "Roblox:WINDOWSCLIENT:RobloxPlayerBeta.exe"
+    first = plan_capture_sources("RobloxPlayerBeta.exe", window, "window")
+    check("roblox leaves game capture", first["game_enabled"] is False)
+    check("roblox parks a live hook on hotkey",
+          first["game_settings"] == {"capture_mode": "hotkey"})
+    check("roblox is filmed by window capture",
+          first["window_enabled"] is True)
+    check("roblox window capture uses WGC matched by exe",
+          first["window_settings"] == {
+              "window": window, "method": 2, "priority": 2,
+          })
+    again = plan_capture_sources(r"C:\games\RobloxPlayerBeta.exe", window, "hotkey")
+    check("roblox is not given a second hotkey write", again["game_settings"] is None)
+
+
 def test_plan_keeps_other_games_on_the_hook():
     window = "Zenless Zone Zero:UnityWndClass:ZenlessZoneZero.exe"
     plan = plan_capture_sources("ZenlessZoneZero.exe", window, "hotkey")

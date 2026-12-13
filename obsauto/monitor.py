@@ -19,9 +19,10 @@ itself loads in the background).
 On a change, we stop whatever OBS is currently recording and, if there's a
 new target, create its folder, retarget capture at the right window, and
 start a fresh recording. Most games use the shared Game Capture source.
-cs2.exe refuses that hook (Trusted Mode), so the picture is Window Capture
-through Windows Graphics Capture, matched by exe. Game Capture is parked so
-it does not keep injecting into the match. This covers
+cs2.exe refuses that hook (Trusted Mode), and Roblox cannot be game
+captured at all, so those are filmed by Window Capture through Windows
+Graphics Capture, matched by exe. Game Capture is parked so it does not
+keep injecting. This covers
 game-switch, game-close, and idle-pause/resume with one piece of logic.
 
 Exception: while Discord has an *active voice/video call* (see
@@ -89,13 +90,14 @@ GAME_CAPTURE_INPUT_NAME = "Game Capture (Auto)"
 WINDOW_CAPTURE_INPUT_NAME = "Window Capture (Auto)"
 # These exes reject OBS's graphics hook. CS2 Trusted Mode refuses
 # graphics-hook64.dll unless the game runs with -allow_third_party_software.
+# Roblox's own compatibility entry says Game Capture cannot capture it.
 # Game Capture then respawns its inject helper every few seconds, and that
 # message hook stalls the game thread. Setting hotkey a second time re-arms
 # the hook, so a source that is already on hotkey must be left alone.
 # Window Capture method 2 (Windows Graphics Capture) films them instead. It
 # keeps the game window even when another window is in front, but a
 # minimised window (exclusive fullscreen after alt-tab) is a black frame.
-HOOK_BLOCKED_EXES = frozenset({"cs2.exe"})
+HOOK_BLOCKED_EXES = frozenset({"cs2.exe", "robloxplayerbeta.exe"})
 WINDOW_CAPTURE_WGC = 2
 WINDOW_PRIORITY_EXE = 2
 
@@ -1597,9 +1599,9 @@ class Monitor:
         """Point capture at this window.
 
         Most games use the shared Game Capture source. A hook-blocked exe
-        (cs2.exe) is filmed by Window Capture (Windows Graphics Capture),
-        and Game Capture is parked on hotkey so OBS stops injecting into
-        the match.
+        (cs2.exe, RobloxPlayerBeta.exe) is filmed by Window Capture
+        (Windows Graphics Capture), and Game Capture is parked on hotkey
+        so OBS stops injecting into the match.
         """
         info = None
         for pid, path, proc_name, title, cls in list_visible_windows():
