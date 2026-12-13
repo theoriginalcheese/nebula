@@ -160,9 +160,11 @@ def end_processes(procs):
         except psutil.AccessDenied:
             raise RuntimeError("Windows refused to end pid %d. Run this from "
                                "an administrator terminal." % proc.pid)
-    psutil.wait_procs(procs, timeout=10)
+    # Polled, not psutil.wait_procs: an admin Nebula can be ended from a
+    # normal shell but not waited on (SYNCHRONIZE is denied).
     deadline = time.monotonic() + 10
-    while mutex_held() and time.monotonic() < deadline:
+    while time.monotonic() < deadline and (
+            any(psutil.pid_exists(p.pid) for p in procs) or mutex_held()):
         time.sleep(0.2)
 
 
@@ -243,11 +245,15 @@ def main(argv=None):
     if not nebula_processes():
         say("Starting Nebula (approve the admin prompt if Windows asks)...")
         launch()
+    # The first process may only hand off to an admin copy (UAC) and exit,
+    # so "back" means the new Monitor logged that it started.
     deadline = time.monotonic() + WAIT_FOR_NEW_S
-    while not nebula_processes() and time.monotonic() < deadline:
+    while time.monotonic() < deadline and not any(
+            "[Monitor] Started." in l for l in log_lines_since(offset)):
         time.sleep(1)
     new = nebula_processes()
-    if not new:
+    if not new or not any("[Monitor] Started." in l
+                          for l in log_lines_since(offset)):
         say("FAILED: no Nebula came back within %ds. Start it from the Start "
             "Menu. OBS was not touched." % WAIT_FOR_NEW_S)
         return 4
