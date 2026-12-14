@@ -1,0 +1,11 @@
+#!/bin/sh
+# Nebula: every commit (and merge) on main goes to GitHub straight away, so the other PC
+# only has to Check for updates -> Update now. Turned on by Nebula itself
+# (git config core.hooksPath .githooks). The updater sets NEBULA_NO_AUTOPUSH
+# because it pushes on its own terms. A rejected push (the other PC got there
+# first) is left for Nebula's background sync, which combines and retries.
+[ -n "$NEBULA_NO_AUTOPUSH" ] && exit 0
+branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null)
+[ "$branch" = "main" ] || exit 0
+( git push -q origin main >/dev/null 2>&1 & ) >/dev/null 2>&1
+exit 0

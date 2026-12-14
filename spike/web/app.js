@@ -2929,8 +2929,13 @@ function renderSettings(d) {
     }
     foot.classList.toggle("settings-footer-stack", Boolean(u.can_save));
     foot.classList.remove("is-hidden");
+    const changes = (u.changes || []).filter(Boolean);
+    const changeList = changes.length
+      ? `<ul class="update-changes">${changes.map(c => `<li>${esc(c)}</li>`).join("")}</ul>`
+      : "";
+    foot.classList.toggle("settings-footer-stack", Boolean(u.can_save || changes.length));
     foot.innerHTML = `
-      <span>${esc(u.text || "")}</span>
+      <span>${esc(u.text || "")}${changeList}</span>
       <span class="settings-footer-actions">${actions.join("")}</span>`;
   } else {
     foot.classList.add("is-hidden");

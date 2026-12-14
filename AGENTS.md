@@ -8,6 +8,15 @@ drives **OBS** recording over obs-websocket v5, files recordings per game. UI is
 This file is an **index**, not a manual. It stays small on purpose — everything
 below loads on demand, so you pay for depth only when you need it.
 
+## Every change goes to GitHub
+
+Both PCs run Nebula from source and update with **Check for updates → Update
+now**. Finish every change as a commit on `main` and push it. Don't leave it
+uncommitted or on a side branch. The commit subject is the changelog Anthony
+reads, so write one plain sentence about what changed. Never write
+`wip`/`fix`. The hook in `.githooks/` pushes for you. Check that `git status -sb`
+is not ahead. Full rule: `CLAUDE.md` → "Every change goes to GitHub".
+
 ## Automatic — you do not invoke these
 
 | When | What happens |

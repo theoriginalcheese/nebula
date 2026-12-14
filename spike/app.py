@@ -1648,6 +1648,8 @@ class Api:
             "display": info["display"],
             "detail": info["detail"],
             "status": pending.get("status") or "",
+            "changes": [c.get("subject", "") for c in
+                        (pending.get("changes") or [])][:30],
             "tag": (pending.get("release") or {}).get("tag") or "",
             "can_install": can_install,
             "can_update": can_update,
@@ -2126,6 +2128,8 @@ class Api:
             result = updater_mod.update_source_now()
             msg = result.get("message") or ""
             self._api_log("[Update] %s" % msg)
+            for change in result.get("changes") or []:
+                self._api_log("[Update]   • %s" % change.get("subject", ""))
             if result.get("ok") and result.get("updated"):
                 relaunch = updater_mod.relaunch_source()
                 if relaunch.get("ok"):
@@ -4011,6 +4015,8 @@ def main():
             from obsauto import updater as _upd
             if not _upd.is_frozen():
                 _upd.remember_started_head()
+                if _upd.ensure_autopush_hook():
+                    log_to_file("[Update] Commits on main push to GitHub automatically.")
         except Exception as exc:
             log_to_file("[Update] start head not recorded: %s" % exc)
 

@@ -8,6 +8,29 @@ HTML/CSS/JS in a WebView2 window (`spike/`). Everything that isn't UI is in `obs
 `README.md` is the user-facing manual. This file is for agents: where things are, and the
 rules that have already cost real bugs.
 
+## Every change goes to GitHub (Alien-PC and Strix laptop)
+
+Anthony runs Nebula from a source checkout on both PCs. The other PC picks up
+a change only through **Check for updates → Update now**, so a change that is
+not on `origin/main` does not exist for him.
+
+- Finish every Nebula change as a commit on **`main`**, and push it. Don't
+  leave a change uncommitted, stashed, or only on a worktree/feature branch.
+  If you worked on a branch, merge it into `main` and push when it's done.
+- `.githooks/post-commit` and `post-merge` push `main` by themselves. Nebula
+  turns them on at launch (`core.hooksPath .githooks`). Still check that
+  `git status -sb` shows `main...origin/main` with nothing ahead before you
+  say you're done. If the push was rejected, run `python -m obsauto.updater save`.
+- **The commit subject is the update log.** Update now shows it in the
+  Settings list and writes it to `logs/updates.log`. Write one plain sentence
+  saying what changed for him, like
+  `claude: a game switch waits for OBS to close the file`. Never write
+  `wip`, `fix` or `update`. One change per commit.
+- Don't commit work that doesn't run. Half-done work stays uncommitted until
+  it runs: the other PC would install it.
+- The updater's own commits set `NEBULA_NO_AUTOPUSH=1` and push on their own
+  terms. Leave that alone.
+
 ## Run (development)
 ```
 pip install -r requirements.txt
@@ -77,6 +100,8 @@ path named here that doesn't exist).
 | `spike/udp_trigger.py` | `UdpTrigger` | Loopback UDP listener that saves the replay buffer on any datagram (`replay_udp_port`, off by default) - Stream Deck / automation / macropad entry point |
 | `obsauto/updater.py` | `check_for_update`, `update_source_now`, `save_source_snapshot`, `relaunch_source`, `sync_source_checkout` | Updates = two buttons: Check for updates / Update now. Source: local edits go to a local `nebula-backup/*` branch, checkout matches `origin/main`, restart. Packaged = Releases exe swap. No wip shuttle |
 | `obsauto/monitor.py` | `Monitor` | Core loop: foreground/idle detection, ensure/launch OBS, start/stop + retarget recording, manual-stop hold-off (`Classifier.peek()` on UI paths - never network there) |
+| `obsauto/emulators.py` | `is_emulator`, `game_from_title` | An emulator is one process whatever it plays, so the game comes from its window title (Lichii) and the bare library window never records |
+| `obsauto/gamepad_activity.py` | `parse_state`, `is_active`, `mark_active`, `idle_seconds` | Reads a PlayStation pad's HID reports (shared, read-only) so pad play counts as activity; Windows' idle clock only sees keyboard and mouse |
 | `obsauto/hotkey.py` | `register`, `unregister`, `hook`, `unhook` | Global hotkey toggle via low-level keyboard hook; callers must pair register/unregister or hook/unhook or stale hooks pile up |
 | `obsauto/admin_launch.py` | `should_elevate`, `maybe_relaunch_elevated` | Opt-in administrator relaunch so the dial hook can see keys aimed at an elevated window (HoYoPlay). Off unless `run_as_administrator` is set |
 | `obsauto/fsprobe.py` | `isdir_within`, `filesize_within` | Bounded filesystem probes: `os.path.isdir` on a dead mapped/SMB drive blocks 20–60s, so probe with a worker + timeout; negative verdicts memoised ~10s |

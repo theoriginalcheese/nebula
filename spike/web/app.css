@@ -2392,6 +2392,14 @@ html, body {
   align-items: flex-start;
   flex-wrap: wrap;
 }
+.update-changes {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  max-height: 160px;
+  overflow-y: auto;
+  opacity: 0.8;
+}
+.update-changes li + li { margin-top: 2px; }
 .offload-stat {
   flex: 1 1 220px;
   min-width: 0;

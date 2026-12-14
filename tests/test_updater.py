@@ -708,6 +708,63 @@ try:
     check("update now leaves the tree on main",
           _git(lap, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
           == SYNC_BRANCH)
+    subjects = [c["subject"] for c in res.get("changes") or []]
+    check("update now lists what changed, prefix dropped",
+          subjects == ["Desktop change"], subjects)
+    ulog = os.path.join(lap, "logs", "updates.log")
+    check("update is written to logs/updates.log",
+          os.path.isfile(ulog)
+          and "  - Desktop change" in open(ulog, encoding="utf-8").read())
+
+    # The check carries the same list before anything is installed.
+    with open(os.path.join(desk, "toast.js"), "w", encoding="utf-8") as fh:
+        fh.write("desktop two\n")
+    _git(desk, "commit", "-am", "claude: second desktop change")
+    _git(desk, "push", "origin", SYNC_BRANCH)
+    from obsauto.updater import check_source_sync, offer_from_check
+    chk = check_source_sync(root=lap)
+    check("check lists incoming changes",
+          [c["subject"] for c in chk.get("changes") or []]
+          == ["Second desktop change"], chk.get("changes"))
+    off = offer_from_check(chk, "")
+    check("corner prompt names the newest change",
+          off and "Second desktop change" in off.get("detail", ""),
+          off)
+
+    # Auto-push hook: Nebula turns it on; the updater's own commits skip it.
+    from obsauto.updater import HOOKS_DIR, ensure_autopush_hook
+    os.makedirs(os.path.join(lap, HOOKS_DIR), exist_ok=True)
+    shutil.copy(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), HOOKS_DIR, "post-commit"),
+                os.path.join(lap, HOOKS_DIR, "post-commit"))
+    check("hook is switched on", ensure_autopush_hook(lap))
+    check("hooksPath points at .githooks",
+          _git(lap, "config", "--get", "core.hooksPath").stdout.strip()
+          == HOOKS_DIR)
+    _git(lap, "config", "--unset", "core.hooksPath")
+    _git(lap, "config", "core.hooksPath", "elsewhere")
+    check("someone else's hooksPath is left alone",
+          not ensure_autopush_hook(lap)
+          and _git(lap, "config", "--get", "core.hooksPath").stdout.strip()
+          == "elsewhere")
+    _git(lap, "config", "--unset", "core.hooksPath")
+
+    # Committed work goes up even while other files are being edited.
+    from obsauto.updater import sync_source_checkout
+    _git(lap, "pull", "-q", "origin", SYNC_BRANCH)
+    with open(os.path.join(lap, "new.txt"), "w", encoding="utf-8") as fh:
+        fh.write("laptop work\n")
+    _git(lap, "add", "new.txt")
+    _git(lap, "commit", "-m", "laptop work")
+    with open(os.path.join(lap, "toast.js"), "a", encoding="utf-8") as fh:
+        fh.write("half done\n")
+    pushed = sync_source_checkout(root=lap)
+    check("sync pushes commits while other files are dirty",
+          pushed.get("pushed")
+          and "laptop work" in _git(ubare, "log", "-1", "--format=%s").stdout,
+          pushed.get("message"))
+    check("dirty edits untouched by that push",
+          open(os.path.join(lap, "toast.js"), encoding="utf-8").read()
+          .endswith("half done\n"))
 except Exception as exc:
     check("update now temp-repo", False, str(exc))
 finally:

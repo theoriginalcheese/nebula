@@ -223,6 +223,10 @@ def offer_from_check(result, dismissed_tag=""):
     if kind == "source":
         tag = "source:" + (result.get("remote_head") or "")
         detail = result.get("message") or "A newer Nebula is on GitHub."
+        subjects = [c.get("subject", "") for c in result.get("changes") or []]
+        if subjects:
+            detail = "New: " + subjects[0] + (
+                " (+%d more)" % (len(subjects) - 1) if len(subjects) > 1 else "")
     else:
         release = result.get("release") or {}
         tag = (release.get("tag") or "").strip()
@@ -358,9 +362,17 @@ def _run_git(root, args, timeout=90, rewrite=None):
         "capture_output": True,
         "text": True,
         "timeout": timeout,
+        "env": _git_env(),
     }
     kwargs.update(run_kwargs())
     return subprocess.run(cmd, **kwargs)
+
+
+def _git_env():
+    """The updater pushes on its own terms, so the auto-push hook stands down."""
+    env = dict(os.environ)
+    env["NEBULA_NO_AUTOPUSH"] = "1"
+    return env
 
 
 def _ssh_auth_failed(proc):
@@ -525,7 +537,9 @@ def check_source_sync(root=None, timeout=90):
     local_ahead = _ahead_count(root, remote, "HEAD") if remote_head else 0
     dirty = bool(_porcelain(root))
     local_label = display_version()
+    changes = []
     if ahead > 0:
+        changes = change_list(root, "HEAD", remote)
         status = "update"
         message = "A newer Nebula is on GitHub (%d commit%s). Click Update now." % (
             ahead, "" if ahead == 1 else "s")
@@ -534,6 +548,8 @@ def check_source_sync(root=None, timeout=90):
                         "branch, not lost.")
     elif (_STARTED_HEAD.get(root)
           and _STARTED_HEAD[root] != _rev_parse(root, "HEAD")):
+        changes = change_list(
+            root, _STARTED_HEAD[root], _rev_parse(root, "HEAD"))
         status = "update"
         message = ("A newer Nebula is downloaded but this window is still "
                    "running the old one. Click Update now to restart.")
@@ -551,6 +567,7 @@ def check_source_sync(root=None, timeout=90):
         "head": _rev_parse(root, "HEAD"),
         "remote_head": remote_head,
         "dirty": dirty,
+        "changes": changes,
     }
 
 
@@ -600,7 +617,13 @@ def save_source_snapshot(root=None, timeout=90, now=None, host=None):
                 stamp = now.strftime("%Y-%m-%d %H:%M")
             else:
                 stamp = str(now)
-            msg = "nebula: save %s %s" % (host, stamp)
+            staged = _run_git(
+                root, ["git", "diff", "--cached", "--name-only"], 15)
+            names = [n for n in (staged.stdout or "").splitlines() if n]
+            what = ", ".join(names[:4]) + (
+                " +%d more" % (len(names) - 4) if len(names) > 4 else "")
+            msg = "nebula: save %s %s%s" % (
+                host, stamp, (" (%s)" % what) if what else "")
             commit = _run_git(root, [
                 "git",
                 "-c", "user.name=Nebula",
@@ -743,6 +766,77 @@ def load_source_snapshot(root=None, timeout=90):
 
 
 BACKUP_PREFIX = "nebula-backup/"
+HOOKS_DIR = ".githooks"
+CHANGE_PREFIX = re.compile(r"^(claude|cursor|hermes|codex|nebula):\s*", re.I)
+
+
+def ensure_autopush_hook(root=None):
+    """Point git at the repo's ``.githooks`` so every commit on main is pushed.
+
+    The hook lives in the repo, so both PCs get it with the next update and
+    this call turns it on. A hooksPath someone set to something else is left
+    alone. Returns True when the hook is active.
+    """
+    root = root or source_checkout_root()
+    if not root or not os.path.isfile(
+            os.path.join(root, HOOKS_DIR, "post-commit")):
+        return False
+    cur = _run_git(root, ["git", "config", "--get", "core.hooksPath"], 15)
+    value = (cur.stdout or "").strip()
+    if value == HOOKS_DIR:
+        return True
+    if value:
+        return False
+    done = _run_git(
+        root, ["git", "config", "core.hooksPath", HOOKS_DIR], 15)
+    return done.returncode == 0
+
+
+def change_list(root, old, new, limit=30):
+    """Commits in ``old..new`` as ``[{"hash", "subject"}]``, newest first.
+
+    The agent prefix (``claude:``) is dropped; a bare Save commit has no
+    description, so it lists the files it touched instead.
+    """
+    if not root or not old or not new or old == new:
+        return []
+    proc = _run_git(root, [
+        "git", "log", "--no-merges", "--format=%h%x1f%s",
+        "-n", str(int(limit) + 1), "%s..%s" % (old, new)], 30)
+    out = []
+    for line in (proc.stdout or "").splitlines():
+        if "\x1f" not in line:
+            continue
+        sha, subject = line.split("\x1f", 1)
+        subject = CHANGE_PREFIX.sub("", subject.strip())
+        if subject.lower().startswith("save ") or not subject:
+            files = _run_git(root, [
+                "git", "show", "--name-only", "--format=", sha], 15)
+            names = [f for f in (files.stdout or "").splitlines() if f][:4]
+            if names:
+                subject = "%s: %s" % (subject or "save", ", ".join(names))
+        if subject:
+            subject = subject[0].upper() + subject[1:]
+        out.append({"hash": sha, "subject": subject})
+    if len(out) > limit:
+        out = out[:limit] + [{"hash": "", "subject": "…and more"}]
+    return out
+
+
+def write_update_log(root, old, new, changes, now=None):
+    """Append one update to ``logs/updates.log``: when, from, to, what."""
+    try:
+        folder = os.path.join(root or APP_DIR, "logs")
+        os.makedirs(folder, exist_ok=True)
+        stamp = now or time.strftime("%Y-%m-%d %H:%M:%S")
+        lines = ["%s updated %s -> %s" % (
+            stamp, (old or "?")[:7], (new or "?")[:7])]
+        lines += ["  - %s" % c["subject"] for c in changes or []]
+        with open(os.path.join(folder, "updates.log"), "a",
+                  encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+    except OSError:
+        pass
 
 
 def _tracked_changes(root):
@@ -796,12 +890,16 @@ def update_source_now(root=None, timeout=90, now=None, host=None):
             return {"ok": False, "updated": False,
                     "message": "No origin/main on GitHub to update from.",
                     "head": _head_oneline(root), "backup": ""}
+        running = _STARTED_HEAD.get(root) or _rev_parse(root, "HEAD")
         if _rev_parse(root, "HEAD") == remote_head:
             started = _STARTED_HEAD.get(root)
             if started and started != remote_head:
+                changes = change_list(root, started, remote_head)
+                write_update_log(root, started, remote_head, changes)
                 return {"ok": True, "updated": True,
                         "message": "Updated to %s." % _head_oneline(root),
-                        "head": _head_oneline(root), "backup": ""}
+                        "head": _head_oneline(root), "backup": "",
+                        "changes": changes}
             return {"ok": True, "updated": False,
                     "message": "Already on the latest (%s)." % _head_oneline(root),
                     "head": _head_oneline(root), "backup": ""}
@@ -866,11 +964,15 @@ def update_source_now(root=None, timeout=90, now=None, host=None):
                         SYNC_BRANCH], 15)
         _refresh_version()
         head = _head_oneline(root)
+        base = _run_git(root, ["git", "merge-base", running, remote_head], 15)
+        base = (base.stdout or "").strip() or running
+        changes = change_list(root, base, remote_head)
+        write_update_log(root, running, remote_head, changes)
         msg = "Updated to %s." % head
         if backup:
             msg += " Your local edits are kept on %s." % backup
         return {"ok": True, "updated": True, "message": msg,
-                "head": head, "backup": backup}
+                "head": head, "backup": backup, "changes": changes}
     except Exception as exc:
         out = _git_exc_result(exc, _head_oneline(root) if root else "")
         out.update({"updated": False, "backup": ""})
@@ -934,6 +1036,7 @@ def sync_source_checkout(root=None, timeout=90, branch=None, do_push=True):
             "capture_output": True,
             "text": True,
             "timeout": t,
+            "env": _git_env(),
         }
         kwargs.update(run_kwargs())
         return subprocess.run(args, **kwargs)
@@ -976,6 +1079,25 @@ def sync_source_checkout(root=None, timeout=90, branch=None, do_push=True):
         dirty = run(["git", "status", "--porcelain"], t=15)
         if (dirty.stdout or "").strip():
             head = run(["git", "log", "-1", "--oneline"], t=15)
+            # Committed work still goes up while other files are mid-edit:
+            # a plain push needs no rebase, so it cannot touch the edits.
+            on = (run(["git", "rev-parse", "--abbrev-ref", "HEAD"], t=15)
+                  .stdout or "").strip()
+            remote_ref = "origin/%s" % sync
+            if do_push and on == sync and _rev_parse(root, remote_ref):
+                behind_n = _ahead_count(root, "HEAD", remote_ref)
+                ahead_n = _ahead_count(root, remote_ref, "HEAD")
+                if ahead_n > 0 and behind_n == 0:
+                    push = run(["git", "push", "origin", sync])
+                    if push.returncode == 0:
+                        return {
+                            "ok": True,
+                            "message": "Pushed %d commit%s to GitHub." % (
+                                ahead_n, "" if ahead_n == 1 else "s"),
+                            "head": (head.stdout or "").strip(),
+                            "pulled": False, "pushed": True,
+                            "skipped": False,
+                        }
             return {
                 "ok": False,
                 "message": (
