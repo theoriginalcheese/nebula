@@ -390,6 +390,29 @@ def test_hero_survives_host_without_preview():
     check("connecting is not the ember failure copy",
           "Can't reach OBS" not in (looking.get("title") or ""))
 
+    class Recording(Connecting):
+        game = "Splatoon Raiders"
+
+        def hero_state(self):
+            return "recording"
+
+        def tray_status(self):
+            return {"state": "recording", "heading": "Recording",
+                    "detail": "x", "game": self.game}
+
+        def is_connecting(self):
+            return False
+
+    api._host = Recording()
+    rec = api._hero()
+    check("recording hero names the game", rec["title"] == "Splatoon Raiders",
+          rec.get("title"))
+    check("recording hero still says Recording", rec["eyebrow"] == "Recording",
+          rec.get("eyebrow"))
+    api._host.game = None
+    check("recording with no known game falls back",
+          api._hero()["title"] == "Recording")
+
 
 def test_start_menu_shortcut_is_not_dev():
     sys.path.insert(0, os.path.join(

@@ -1006,6 +1006,9 @@ class Api:
 
         hint = ""
         source = ""
+        # The hero names what is on the file, not just that something is.
+        if recording and s.get("game"):
+            title = s["game"]
         if state == "disconnected" and connecting:
             host = (self.cfg.get("obs_host") or "localhost")
             port = self.cfg.get("obs_port") or 4455

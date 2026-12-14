@@ -986,8 +986,23 @@ class Monitor:
         self._recording_started_at = None
         self._auto_paused = False  # a stop finalizes the file; any pause state is moot
         self._auto_pause_reason = None
-        time.sleep(0.3)  # OBS needs a moment to fully settle after stopping
+        self._wait_for_output_stopped()
         return True
+
+    def _wait_for_output_stopped(self, timeout=8.0):
+        """StopRecord returns before OBS has closed the file. Until it has,
+        SetRecordDirectory fails, so the next game's start burned its
+        retries on "unknown error" (00:29:58, Roblox -> Splatoon, after a
+        33-minute file). Wait for outputActive to drop, then a beat more."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                if not self.obs.get_record_status().get("outputActive"):
+                    break
+            except OBSError:
+                break
+            time.sleep(0.2)
+        time.sleep(0.3)
 
     def _make_target(self, pid, exe_path, display_name):
         basename = os.path.basename(exe_path).lower()
@@ -1960,22 +1975,6 @@ class Monitor:
                     else:
                         self.log(f"[OBS] Start failed (attempt {attempt + 1}): {e}")
                     time.sleep(pause_s)
-                if started:
-                    self._recording_started_at = time.time()
-                    # The picture is the game window. Hide the monitor so a
-                    # desktop sitting on top of the game does not show through.
-                    self._hide_display_capture()
-                    self.log(f"[OBS] Recording started: {display_name} -> {folder}")
-                    self.on_state(game=display_name, folder=folder,
-                                  basename=exe, capture=mode)
-                    self.on_notify("start", display_name)
-                    if exe == self._reopen_cooldown_basename:
-                        self.clear_reopen_cooldown()
-                    # No appid field: the classifier has no lookup from an exe back
-                    # to a Steam AppID yet. The event shape allows one, and 7d adds
-                    # the source; writing a guess in the meantime would be exactly
-                    # the fabricated data the spec forbids.
-                    session_log.append("rec_start", game=display_name)
             else:
                 if last_error and is_not_ready_error(last_error):
                     self._log_start_failure(
@@ -1985,6 +1984,25 @@ class Monitor:
                 else:
                     self.log(f"[OBS] Giving up on start after retries: {last_error}")
                 target = None
+            # After the loop, not inside it: a successful attempt breaks out
+            # before reaching anything below the try. Inside the loop this ran
+            # only on failures, so no start was logged, toasted or shown.
+            if started:
+                self._recording_started_at = time.time()
+                # The picture is the game window. Hide the monitor so a
+                # desktop sitting on top of the game does not show through.
+                self._hide_display_capture()
+                self.log(f"[OBS] Recording started: {display_name} -> {folder}")
+                self.on_state(game=display_name, folder=folder,
+                              basename=exe, capture=mode)
+                self.on_notify("start", display_name)
+                if exe == self._reopen_cooldown_basename:
+                    self.clear_reopen_cooldown()
+                # No appid field: the classifier has no lookup from an exe back
+                # to a Steam AppID yet. The event shape allows one, and 7d adds
+                # the source; writing a guess in the meantime would be exactly
+                # the fabricated data the spec forbids.
+                session_log.append("rec_start", game=display_name)
         else:
             self.on_state(game=None, folder=None, basename=None, capture=None)
             self._show_desktop_camera()

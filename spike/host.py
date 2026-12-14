@@ -1277,7 +1277,11 @@ class NebulaHost:
 
         monitoring = bool(self.monitor and self.monitor._running)
         return {"state": state, "heading": heading, "detail": detail,
-                "monitoring": monitoring}
+                "monitoring": monitoring,
+                # Only the live target: _tray_game can be the last game seen,
+                # and the hero must never name a game that is not on the file.
+                "game": (self._current_game
+                         if state in ("recording", "paused") else None)}
 
     def refresh_tray_icon(self):
         if not self._tray:
@@ -1692,6 +1696,7 @@ class NebulaHost:
                             os.makedirs(folder, exist_ok=True)
                             self.obs.set_record_directory(folder)
                             self.obs.start_record()
+                            result["game"] = "Desktop"
                         result.update(event="start",
                                       outcome="Recording started.")
                     else:
@@ -1731,6 +1736,12 @@ class NebulaHost:
             self._log("[Manual] Could not %s recording: %s" % (verb, result["problem"]))
         else:
             self._log("[Manual] %s" % result["outcome"])
+            if result.get("stopped"):
+                # A manual stop bypasses the monitor's on_state, so the hero
+                # would keep naming the game that just stopped.
+                self._current_game = None
+            if result.get("game"):
+                self._current_game = result["game"]
             if result.get("stopped") and self.monitor:
                 self.monitor._recording_target = None
                 if not result.get("hold_noted"):
@@ -2510,6 +2521,8 @@ class NebulaHost:
             self._log("[Dial] %s" % result["problem"])
         elif result.get("recycled"):
             self._log("[Dial] Moved the recording to the Recycle Bin.")
+        if result.get("stopped"):
+            self._current_game = None
         if result.get("stopped") and self.monitor:
             self.monitor._recording_target = None
         if result.get("recycled"):
