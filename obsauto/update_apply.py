@@ -426,16 +426,24 @@ def _parse_source_argv(argv):
 def run_source_update(argv):
     """Entry for ``pythonw spike/app.py --source-update``.
 
-    Draws the same dialog as a packaged swap, then
-    :func:`source_restart_after`. This process must not take the
-    single-instance mutex.
+    Runs :func:`source_restart_after` with no window. This process must
+    not take the single-instance mutex.
+
+    No dialog on purpose (2026-12-14): started from an elevated Nebula
+    while its WebView2 was still shutting down, the dialog came up blank
+    and the process hung inside WebView2 creation, so Nebula never came
+    back. The new Nebula opens with ``--show``, which is the feedback.
     """
     pid = _parse_source_argv(argv)
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     entry = os.path.join(root, "spike", "app.py")
     pyw = pythonw_for()
-    if os.name != "nt":
-        source_restart_after(pid, pyw, entry, root)
+    if os.name != "nt" or "--with-window" not in (argv or []):
+        try:
+            source_restart_after(pid, pyw, entry, root)
+        except Exception as exc:
+            _log(root, "source restart: %s" % exc)
+            return 1
         return 0
     _dpi_aware()
     window = _UpdateWindow()
