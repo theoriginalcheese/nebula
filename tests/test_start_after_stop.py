@@ -123,6 +123,88 @@ try:
     check("a failed start shows no game",
           not any(s.get("game") for s in states), repr(states))
     check("a failed start fires no toast", notes == [], repr(notes))
+
+    # A file held across a switch (Discord call) moves to its main game.
+    def held_file(games, name):
+        """games: [(target, seconds on it)]. Returns (monitor, obs, path)."""
+        first = games[0][0]
+        os.makedirs(first[3], exist_ok=True)
+        path = os.path.join(first[3], name)
+        with open(path, "wb") as f:
+            f.write(b"x" * 1234)
+        o = Obs(closing_polls=0)
+        o.stop_record = lambda: (setattr(o, "active", False)
+                                 or {"outputPath": path})
+        m.obs = o
+        m._recording_target = games[-1][0]
+        t, fg = 0.0, []
+        for target, secs in games:
+            fg.append((target, t))
+            t += secs
+        m._file_games = fg
+        return o, path, t
+
+    real_mono = mon.time.monotonic
+    try:
+        o, path, end = held_file([(splat, 180), (roblox, 1800)], "a.mkv")
+        mon.time.monotonic = lambda: end
+        m._stop_current_recording("Roblox")
+        moved = os.path.join(roblox[3], "a.mkv")
+        check("a mostly-Roblox file moves to Roblox",
+              os.path.exists(moved) and not os.path.exists(path))
+        check("the move keeps every byte",
+              os.path.exists(moved) and os.path.getsize(moved) == 1234)
+        check("the list is cleared after the stop", m._file_games == [])
+
+        o, path, end = held_file([(roblox, 1800), (splat, 60)], "b.mkv")
+        mon.time.monotonic = lambda: end
+        m._stop_current_recording("Splatoon Raiders")
+        check("a mostly-first-game file stays put", os.path.exists(path))
+
+        o, path, end = held_file([(splat, 10), (roblox, 600)], "c.mkv")
+        with open(os.path.join(roblox[3], "c.mkv"), "wb") as f:
+            f.write(b"other")
+        mon.time.monotonic = lambda: end
+        m._stop_current_recording("Roblox")
+        check("never overwrites a file of the same name",
+              os.path.exists(path)
+              and os.path.getsize(os.path.join(roblox[3], "c.mkv")) == 5)
+
+        m._file_games = [(splat, 0.0)]
+        o, path, end = held_file([(splat, 600)], "d.mkv")
+        mon.time.monotonic = lambda: end
+        m._stop_current_recording("Splatoon Raiders")
+        check("a one-game file is never moved", os.path.exists(path))
+
+        # Stale A->B list from a dial Stop; then a Desktop file is stopped.
+        desk = os.path.join(root, "Desktop")
+        os.makedirs(desk, exist_ok=True)
+        dpath = os.path.join(desk, "e.mkv")
+        with open(dpath, "wb") as f:
+            f.write(b"d")
+        m.obs = Obs(closing_polls=0)
+        m.obs.stop_record = lambda: (setattr(m.obs, "active", False)
+                                     or {"outputPath": dpath})
+        m._file_games = [(splat, 0.0), (roblox, 10.0)]
+        mon.time.monotonic = lambda: 5000.0
+        m._stop_current_recording("unknown")
+        check("a leftover list never moves a Desktop file", os.path.exists(dpath))
+    finally:
+        mon.time.monotonic = real_mono
+
+    # Stale list from a dial Stop does not leak into a later held file.
+    m._file_games = [(splat, -99999.0)]
+    m._recording_target = roblox
+    m.obs = Obs(closing_polls=0)
+    saved_pi = mon._process_info
+    mon._process_info = lambda pid: (None, None)
+    m.on_state = lambda **k: None
+    try:
+        m._retarget_live(splat)
+    finally:
+        mon._process_info = saved_pi
+    check("a stale game list is restarted on a live switch",
+          [t for t, _ in m._file_games] == [roblox, splat], repr(m._file_games))
 finally:
     (mon.profiles.for_game, mon.session_log.append, mon.time.sleep,
      mon.app_icons.remember) = saved

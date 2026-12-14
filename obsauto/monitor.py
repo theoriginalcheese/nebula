@@ -648,6 +648,10 @@ class Monitor:
         # (target, monotonic time) since an emulator's title stopped naming
         # the recorded game; see EMULATOR_GRACE_S.
         self._emu_gone = None
+        # Which game the open file was on, and from when: [(target, t0), ...].
+        # A Discord-call hold keeps one file across games; on stop it moves
+        # to the folder of the game it spent longest on.
+        self._file_games = []
         # Scene-name hint state (see _scene_display_hint).
         self._scene_cache = None
         self._scene_checked_at = 0.0
@@ -922,6 +926,9 @@ class Monitor:
 
         self._restore_display_capture()
         self.log(f"[OBS] Stopped recording ({prev_name}).")
+        # Before touching the file: OBS still has it open until the output
+        # drops, and the next game's SetRecordDirectory fails until then.
+        self._wait_for_output_stopped()
         # OBS's own duration excludes paused time; wall clock does not. With
         # the idle timeout at several minutes, a session that recorded 8s and
         # then sat paused for half an hour used to log as half an hour - which
@@ -932,6 +939,11 @@ class Monitor:
         if isinstance(recorded_ms, (int, float)) and recorded_ms > 0:
             elapsed = float(recorded_ms) / 1000.0
         output_path = response.get("outputPath")
+        file_games, self._file_games = self._file_games, []
+        if output_path:
+            output_path, moved_to = self._file_to_main_game(output_path, file_games)
+            if moved_to:
+                prev_name = moved_to
         file_size = None
         if output_path:
             # OBS still holds the file open for a moment after StopRecord
@@ -996,8 +1008,78 @@ class Monitor:
         self._recording_started_at = None
         self._auto_paused = False  # a stop finalizes the file; any pause state is moot
         self._auto_pause_reason = None
-        self._wait_for_output_stopped()
         return True
+
+    @staticmethod
+    def _main_game(file_games, now=None):
+        """The target the file spent the most time on, or None. On a tie
+        the game that came into the file later wins."""
+        if not file_games:
+            return None
+        now = time.monotonic() if now is None else now
+        spent, order = {}, []
+        for i, (target, t0) in enumerate(file_games):
+            t1 = file_games[i + 1][1] if i + 1 < len(file_games) else now
+            key = target[3]
+            if key not in spent:
+                order.append(target)
+                spent[key] = 0.0
+            spent[key] += max(0.0, t1 - t0)
+        best = None
+        for target in order:
+            if best is None or spent[target[3]] >= spent[best[3]]:
+                best = target
+        return best
+
+    def _file_to_main_game(self, path, file_games):
+        """A file held across a game switch stays in the first game's
+        folder: OBS can't move an open file. Once it is closed, move it to
+        the folder of the game it mostly shows. Rename only, never
+        overwrite; on any failure the file stays where it is.
+        Returns (path, game name or None)."""
+        if len(file_games) < 2:
+            return path, None
+        main = self._main_game(file_games)
+        folder = main[3]
+        src_dir = os.path.normcase(os.path.dirname(os.path.abspath(path)))
+        # Only a file still in the folder it was started in is this list's
+        # file. A dial Stop leaves the list behind, and a later Desktop
+        # start must not be filed under a game it never showed.
+        if src_dir != os.path.normcase(os.path.abspath(file_games[0][0][3])):
+            return path, None
+        if src_dir == os.path.normcase(os.path.abspath(folder)):
+            return path, None
+        name = os.path.basename(path)
+        dest = os.path.join(folder, name)
+        if os.path.exists(dest):
+            self.log(f"[OBS] Left {name} in place - {main[2]} already has "
+                     "a file with that name.")
+            return path, None
+        last = None
+        for _ in range(10):
+            try:
+                os.makedirs(folder, exist_ok=True)
+                if os.path.exists(dest):
+                    raise OSError("%s appeared at the destination" % name)
+                size = os.path.getsize(path)
+                os.rename(path, dest)
+                if os.path.getsize(dest) != size:
+                    raise OSError("size changed in the move")
+                self.log(f"[OBS] Moved {name} to {main[2]} - most of the "
+                         "file is that game.")
+                return dest, main[2]
+            except OSError as e:
+                last = e
+                if os.path.exists(dest) and not os.path.exists(path):
+                    break
+                time.sleep(0.5)
+        if os.path.exists(dest) and not os.path.exists(path):
+            self.log(f"[OBS] Moved {name} to {main[2]}, but its size "
+                     f"could not be confirmed: {last}")
+            return dest, main[2]
+        self.log(f"[OBS] Could not move {name} to {main[2]}, left it "
+                 f"where it is: {last}")
+        return path, None
 
     def _wait_for_output_stopped(self, timeout=8.0):
         """StopRecord returns before OBS has closed the file. Until it has,
@@ -1776,6 +1858,12 @@ class Monitor:
         except OBSError as e:
             self.log(f"[OBS] Live retarget directory failed: {e}")
         self._recording_target = target
+        # A list left by a stop that skipped _stop_current_recording (the
+        # dial's own Stop) belongs to an older file: start it again here.
+        if prev is not None and (not self._file_games
+                                 or self._file_games[-1][0] != prev):
+            self._file_games = [(prev, time.monotonic())]
+        self._file_games.append((target, time.monotonic()))
         mode = self._capture_mode(basename)
         self._applied_capture = mode
         self.on_state(game=display_name, folder=folder,
@@ -1859,6 +1947,7 @@ class Monitor:
         recorded_ms = status.get("outputDuration")
         self._recording_target = match
         self._applied_capture = mode
+        self._file_games = [(match, time.monotonic())]
         self._recording_started_at = time.time() - (
             float(recorded_ms) / 1000.0
             if isinstance(recorded_ms, (int, float)) and recorded_ms > 0 else 0.0)
@@ -1999,6 +2088,7 @@ class Monitor:
             # only on failures, so no start was logged, toasted or shown.
             if started:
                 self._recording_started_at = time.time()
+                self._file_games = [(target, time.monotonic())]
                 # The picture is the game window. Hide the monitor so a
                 # desktop sitting on top of the game does not show through.
                 self._hide_display_capture()
