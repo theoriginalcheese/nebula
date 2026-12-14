@@ -193,6 +193,56 @@ def test_monitor_alone_is_retargeted_to_the_window():
           host._capture_aimed_at() == "cs2.exe")
 
 
+LICHII_TITLE = ("Lichii | build-650 | Clang 22.1.8 | Splatoon Raiders (64-bit)"
+                " | 1.1.0 | Nvidia")
+
+
+def test_emulators_are_filmed_through_their_window():
+    window = LICHII_TITLE + ":Qt683QWindowIcon:lichii.exe"
+    plan = plan_capture_sources(r"D:\Games\Lichii\lichii.exe", window, "window")
+    check("an emulator is not hooked", plan["blocked"] is True
+          and plan["game_enabled"] is False)
+    check("an emulator gets window capture", plan["window_enabled"] is True
+          and plan["window_settings"]["window"] == window)
+
+
+def test_hooked_black_lichii_moves_to_its_window():
+    """00:47 live state: Game Capture on and aimed at Lichii (black, no
+    hook), Window Capture still on and aimed at the closed Roblox."""
+    class LiveOBS(FakeOBS):
+        def get_input_settings(self, name):
+            self.calls.append(("get", name))
+            if name == "Game Capture (Auto)":
+                return {"capture_mode": self.mode,
+                        "window": LICHII_TITLE + ":Qt683QWindowIcon:lichii.exe"}
+            return dict(self.settings.get(name, {}))
+
+    obs = LiveOBS("window")
+    obs.items[0]["sceneItemEnabled"] = False
+    obs.items[1]["sceneItemEnabled"] = True
+    obs.inputs.append({"inputName": "Window Capture (Auto)"})
+    obs.items.append({"sourceName": "Window Capture (Auto)", "sceneItemId": 50,
+                      "inputKind": "window_capture", "sceneItemEnabled": True})
+    obs.settings["Window Capture (Auto)"] = {
+        "window": "Roblox:WINDOWSCLIENT:RobloxPlayerBeta.exe"}
+    host = _host(obs)
+    path = r"D:\Games\Lichii\lichii.exe"
+    host._recording_target = (7, "lichii.exe", "Splatoon Raiders", r"V:\s")
+    mon._process_info = lambda pid: (path, "lichii.exe")
+    mon.list_visible_windows = lambda: [
+        (7, path, "lichii.exe", LICHII_TITLE, "Qt683QWindowIcon")]
+    host._follow_recorded_game()
+    check("game capture is switched off for Lichii",
+          ("enable", "Scene", 40, False) in obs.calls)
+    check("window capture is aimed at Lichii",
+          obs.settings["Window Capture (Auto)"].get("window", "").endswith(
+              ":lichii.exe"), obs.settings["Window Capture (Auto)"])
+    before = len(obs.calls)
+    host._follow_recorded_game()
+    check("once right, the poll leaves it alone",
+          not [c for c in obs.calls[before:] if c[0] in ("set", "create", "enable")])
+
+
 def test_no_game_uses_the_desktop_camera():
     obs = FakeOBS("hotkey")
     obs.inputs.append({"inputName": "Window Capture (Auto)"})

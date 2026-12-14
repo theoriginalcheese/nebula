@@ -186,6 +186,16 @@ def game_folder_under(root, display_name):
     return folder
 
 
+def hook_blocked(exe):
+    """Filmed through its window, never hooked. Anti-cheat refuses the hook
+    in cs2 and Roblox. Emulators draw with Vulkan inside a Qt window: the
+    hook went black on Lichii after the source had been parked for Roblox
+    (2026-12-14, Splatoon Raiders), and Windows Graphics Capture does not
+    depend on it at all."""
+    exe = os.path.basename(exe or "").lower()
+    return exe in HOOK_BLOCKED_EXES or emulators.is_emulator(exe)
+
+
 def plan_capture_sources(exe, window_id, current_game_mode):
     """How to point OBS at this window without hooking a game that refuses it.
 
@@ -194,7 +204,7 @@ def plan_capture_sources(exe, window_id, current_game_mode):
     Sending hotkey again re-arms the hook. Every other game keeps the
     shared Game Capture source and the window source is hidden.
     """
-    blocked = os.path.basename(exe or "").lower() in HOOK_BLOCKED_EXES
+    blocked = hook_blocked(exe)
     if blocked:
         game_settings = None
         if current_game_mode != "hotkey":
@@ -1724,8 +1734,8 @@ class Monitor:
                 self._set_named_source_enabled(
                     scene, WINDOW_CAPTURE_INPUT_NAME, True,
                 )
-                self.log("[OBS] %s blocks the game hook - recording its window."
-                         % exe)
+                self.log("[OBS] %s is recorded through its window, not the "
+                         "game hook." % exe)
                 return
             self._set_named_source_enabled(
                 scene, WINDOW_CAPTURE_INPUT_NAME, False,
@@ -2107,6 +2117,9 @@ class Monitor:
         except Exception:
             return None
         aimed = ""
+        self._game_capture_on = any(
+            item.get("sourceName") == GAME_CAPTURE_INPUT_NAME
+            and item.get("sceneItemEnabled", True) for item in items or [])
         for item in items or []:
             kind = item.get("inputKind") or ""
             name = (item.get("sourceName") or "").lower()
@@ -2139,7 +2152,12 @@ class Monitor:
         if not want:
             return
         aimed = self._capture_aimed_at()
-        if aimed is None or aimed == want:
+        if aimed is None:
+            return
+        # Aimed right is not enough for a window-only game: Game Capture
+        # left on and aimed at it shows black and wins the aim check.
+        if aimed == want and not (hook_blocked(want)
+                                  and getattr(self, "_game_capture_on", False)):
             return
         exe_path, _name = _process_info(target[0])
         if not exe_path:
