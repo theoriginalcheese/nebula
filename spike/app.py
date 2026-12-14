@@ -1628,20 +1628,19 @@ class Api:
         frozen = info["frozen"]
         pending = getattr(self, "_update_pending", None) or {}
         last = getattr(self, "_update_last_message", "") or ""
-        if frozen:
-            blurb = ("Running Nebula %s (packaged). Check for updates, then "
-                     "Install & relaunch — Nebula will close and show its "
-                     "update window." % info["display"])
-        else:
-            blurb = ("Running Nebula %s. Save this machine before you leave; "
-                     "Load latest when you sit down, then Restart now."
-                     % info["display"])
+        blurb = ("Running Nebula %s. Nebula checks GitHub for you; when "
+                 "something newer is there, Update now installs it and "
+                 "restarts." % info["display"])
         if last:
             blurb = last
         can_install = bool(
             pending.get("status") == "update" and pending.get("release", {}).get("asset_url")
             and frozen)
         can_sync = (not frozen) and bool(checkout_root)
+        can_update = bool(pending.get("status") == "update") and (
+            can_install or can_sync)
+        local_work = bool(pending.get("dirty")) or (
+            pending.get("local_ahead") or 0) > 0
         return {
             "text": blurb,
             "kind": info["channel"],
@@ -1651,9 +1650,12 @@ class Api:
             "status": pending.get("status") or "",
             "tag": (pending.get("release") or {}).get("tag") or "",
             "can_install": can_install,
-            "can_pull": can_sync,
-            "can_save": can_sync,
-            "can_load": can_sync,
+            "can_update": can_update,
+            "can_pull": False,
+            "can_load": False,
+            # Save stays for pushing this PC's own work, shown only when a
+            # check found some.
+            "can_save": can_sync and local_work,
             "busy": bool(getattr(self, "_update_busy", False)),
         }
 
@@ -2054,7 +2056,7 @@ class Api:
                     "updates_footer": self._settings_updates_footer()}
         if not updater_mod.is_frozen():
             return {"ok": False,
-                    "error": "Packaged builds only — use Load latest on a source checkout.",
+                    "error": "Packaged builds only — use Update now on a source checkout.",
                     "updates_footer": self._settings_updates_footer()}
         pending = self._update_pending or {}
         release = pending.get("release") or {}
@@ -2093,6 +2095,65 @@ class Api:
             out = {"ok": False, "error": str(exc), "message": msg}
         finally:
             if not installed:
+                self._update_busy = False
+        out["updates_footer"] = self._settings_updates_footer()
+        return out
+
+    def update_now(self):
+        """The one Update button: install what the last check found.
+
+        Packaged: download + swap the exe. Source: back up local edits to a
+        branch, match origin/main, then restart into the new code. Checks
+        first if nothing has been checked yet this session.
+        """
+        from obsauto import updater as updater_mod
+
+        if updater_mod.is_frozen():
+            pending = self._update_pending or {}
+            if pending.get("status") != "update":
+                checked = self.check_for_update()
+                if (self._update_pending or {}).get("status") != "update":
+                    return checked
+            return self.apply_update()
+
+        if self._update_busy:
+            return {"ok": False, "error": "busy",
+                    "updates_footer": self._settings_updates_footer()}
+        self._update_busy = True
+        restarting = False
+        try:
+            self._update_last_message = "Updating…"
+            result = updater_mod.update_source_now()
+            msg = result.get("message") or ""
+            self._api_log("[Update] %s" % msg)
+            if result.get("ok") and result.get("updated"):
+                relaunch = updater_mod.relaunch_source()
+                if relaunch.get("ok"):
+                    restarting = True
+                    msg += " Restarting…"
+                    host = self._host
+                    threading.Timer(
+                        0.8, lambda: host.quit() if host else None).start()
+                else:
+                    msg += " Restart Nebula to use it (%s)." % (
+                        relaunch.get("message") or "relaunch failed")
+                self._update_pending = None
+                self._update_offer = None
+            elif result.get("ok"):
+                self._update_pending = None
+                self._update_offer = None
+            self._update_last_message = msg
+            out = {"ok": bool(result.get("ok")), "message": msg,
+                   "updated": bool(result.get("updated")),
+                   "relaunching": restarting,
+                   "backup": result.get("backup") or ""}
+        except Exception as exc:
+            msg = "Update failed: %s" % exc
+            self._update_last_message = msg
+            self._api_log("[Update] %s" % msg)
+            out = {"ok": False, "error": str(exc), "message": msg}
+        finally:
+            if not restarting:
                 self._update_busy = False
         out["updates_footer"] = self._settings_updates_footer()
         return out
@@ -3945,6 +4006,13 @@ def main():
             host._log("[Setup] Waiting for first-run setup before monitoring.")
         else:
             host.autostart()
+
+        try:
+            from obsauto import updater as _upd
+            if not _upd.is_frozen():
+                _upd.remember_started_head()
+        except Exception as exc:
+            log_to_file("[Update] start head not recorded: %s" % exc)
 
         def _offer_update():
             # Packaged builds only. A source checkout offers after auto-sync

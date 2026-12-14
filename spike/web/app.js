@@ -2923,22 +2923,11 @@ function renderSettings(d) {
     const u = s.updates_footer || { text: "", kind: "source" };
     const actions = [];
     actions.push(`<button class="pill ghost no-drag" id="btn-check-update"${u.busy ? " disabled" : ""}>Check for updates</button>`);
-    if (u.can_install) {
-      actions.push(`<button class="pill primary no-drag" id="btn-apply-update"${u.busy ? " disabled" : ""}>Install &amp; relaunch</button>`);
-    }
-    if (u.can_load || u.can_pull) {
-      actions.push(`<button class="pill ghost no-drag" id="btn-load-update"${u.busy ? " disabled" : ""}>Load latest</button>`);
-    }
+    actions.push(`<button class="pill primary no-drag" id="btn-update-now"${(u.busy || !u.can_update) ? " disabled" : ""}>Update now</button>`);
     if (u.can_save) {
-      actions.push(`<button class="pill primary no-drag" id="btn-save-update"${u.busy ? " disabled" : ""}>Save this machine</button>`);
+      actions.push(`<button class="pill ghost no-drag" id="btn-save-update"${u.busy ? " disabled" : ""}>Save this machine</button>`);
     }
-    if (u.can_load || u.can_save) {
-      actions.push(`<button class="pill ghost no-drag" id="btn-restart-update"${u.busy ? " disabled" : ""}>Restart now</button>`);
-    }
-    if (u.status === "update" || u.status === "no_asset") {
-      actions.push(`<button class="pill ghost no-drag" id="btn-open-release">Open release</button>`);
-    }
-    foot.classList.toggle("settings-footer-stack", Boolean(u.can_save || u.can_load || u.can_pull));
+    foot.classList.toggle("settings-footer-stack", Boolean(u.can_save));
     foot.classList.remove("is-hidden");
     foot.innerHTML = `
       <span>${esc(u.text || "")}</span>
@@ -3697,7 +3686,6 @@ document.addEventListener("click", async (e) => {
   }
   if (e.target.closest("#update-prompt-go")) {
     const el = $("update-prompt");
-    const kind = el ? el.dataset.kind : "release";
     const go = $("update-prompt-go");
     const sub = $("update-prompt-sub");
     updatePromptError = "";
@@ -3708,21 +3696,12 @@ document.addEventListener("click", async (e) => {
       if (go) { go.disabled = false; go.textContent = "Update"; }
     };
     try {
-      if (kind === "source") {
-        const loaded = await window.pywebview.api.load_source_update();
-        if (!loaded || !loaded.ok) {
-          failUpdate((loaded && loaded.message) || "Couldn't load the update.");
-          return;
-        }
-        const restarted = await window.pywebview.api.restart_source_update();
-        if (!restarted || !restarted.ok) {
-          failUpdate((restarted && restarted.message) || "Couldn't restart.");
-        }
-      } else {
-        const r = await window.pywebview.api.apply_update();
-        if (!r || !r.ok) {
-          failUpdate((r && (r.message || r.error)) || "Couldn't install the update.");
-        }
+      const r = await window.pywebview.api.update_now();
+      if (!r || !r.ok) {
+        failUpdate((r && (r.message || r.error)) || "Couldn't install the update.");
+      } else if (!r.relaunching) {
+        if (sub) sub.textContent = r.message || "Up to date.";
+        if (go) { go.disabled = false; go.textContent = "Update"; }
       }
     } catch (err) {
       failUpdate(String(err && err.message || err));
@@ -3980,6 +3959,23 @@ document.addEventListener("click", async (e) => {
       }
     } finally {
       if (btn) btn.disabled = false;
+    }
+    return;
+  }
+  if (e.target.closest("#btn-update-now")) {
+    const btn = e.target.closest("#btn-update-now");
+    if (btn) { btn.disabled = true; btn.textContent = "Updating…"; }
+    let r = null;
+    try {
+      r = await window.pywebview.api.update_now();
+      if (lastSnapshot && r && r.updates_footer) {
+        lastSnapshot.settings.updates_footer = r.updates_footer;
+        renderSettings(lastSnapshot);
+      }
+    } catch (_) {
+      /* bridge gone mid-restart is fine */
+    } finally {
+      if (btn && !(r && r.relaunching)) { btn.disabled = false; btn.textContent = "Update now"; }
     }
     return;
   }

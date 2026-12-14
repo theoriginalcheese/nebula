@@ -1,6 +1,6 @@
 """Nebula updates: GitHub Releases (frozen) + source sync (git checkout).
 
-Dev / source clones use Settings → Updates → Save this machine / Load latest.
+Dev / source clones use Settings → Updates → Check for updates / Update now (Save this machine pushes local work).
 This module is also for the packaged ``Nebula.exe`` next to the user's config.
 """
 
@@ -213,19 +213,16 @@ def fetch_latest_release(repo=DEFAULT_REPO, token=None, timeout=15):
 def offer_from_check(result, dismissed_tag=""):
     """The corner prompt, or None when there is nothing worth showing.
 
-    A dirty checkout, or one with unpushed commits, is left alone: Load
-    latest would refuse, and a prompt that cannot finish is worse than no
-    prompt. The tag is origin/main, so dismissing this one still shows the
-    next commit GitHub gets.
+    A source checkout is offered even with local edits: Update now backs
+    them up to a branch instead of refusing. The tag is origin/main, so
+    dismissing this one still shows the next commit GitHub gets.
     """
     if not isinstance(result, dict) or result.get("status") != "update":
         return None
     kind = result.get("kind") or "release"
     if kind == "source":
-        if result.get("dirty") or (result.get("local_ahead") or 0) > 0:
-            return None
         tag = "source:" + (result.get("remote_head") or "")
-        detail = result.get("message") or "Load the latest from GitHub."
+        detail = result.get("message") or "A newer Nebula is on GitHub."
     else:
         release = result.get("release") or {}
         tag = (release.get("tag") or "").strip()
@@ -492,6 +489,26 @@ def _git_exc_result(exc, head=""):
     return {"ok": False, "message": str(exc), "head": head}
 
 
+_STARTED_HEAD = {}
+
+
+def remember_started_head(root=None):
+    """Note which commit this process loaded, once, at startup.
+
+    Auto-sync can fast-forward the checkout while Nebula runs; the files
+    are new but the running code is not. Comparing against this tells the
+    check to offer a restart instead of claiming it is current.
+    """
+    root = root or source_checkout_root()
+    if not root or root in _STARTED_HEAD:
+        return _STARTED_HEAD.get(root, "")
+    try:
+        _STARTED_HEAD[root] = _rev_parse(root, "HEAD")
+    except Exception:
+        _STARTED_HEAD[root] = ""
+    return _STARTED_HEAD[root]
+
+
 def check_source_sync(root=None, timeout=90):
     from .version import display_version
 
@@ -510,16 +527,19 @@ def check_source_sync(root=None, timeout=90):
     local_label = display_version()
     if ahead > 0:
         status = "update"
-        message = "GitHub is %d commit%s ahead. Load latest." % (
+        message = "A newer Nebula is on GitHub (%d commit%s). Click Update now." % (
             ahead, "" if ahead == 1 else "s")
+        if dirty or local_ahead > 0:
+            message += (" Edits made on this PC are kept on a backup "
+                        "branch, not lost.")
+    elif (_STARTED_HEAD.get(root)
+          and _STARTED_HEAD[root] != _rev_parse(root, "HEAD")):
+        status = "update"
+        message = ("A newer Nebula is downloaded but this window is still "
+                   "running the old one. Click Update now to restart.")
     else:
         status = "current"
-        message = "You're on the latest snapshot (%s)." % local_label
-        if dirty:
-            message = (
-                "You're on the latest snapshot (%s) with uncommitted "
-                "changes — Save this machine before switching PCs."
-                % local_label)
+        message = "You're on the latest (%s)." % local_label
     return {
         "status": status,
         "release": {},
@@ -722,6 +742,141 @@ def load_source_snapshot(root=None, timeout=90):
         return _git_exc_result(exc)
 
 
+BACKUP_PREFIX = "nebula-backup/"
+
+
+def _tracked_changes(root):
+    """Edits to tracked files. Untracked files never block an update."""
+    proc = _run_git(
+        root, ["git", "status", "--porcelain", "--untracked-files=no"], 15)
+    return (proc.stdout or "").strip()
+
+
+def _abort_stuck_git(root):
+    """A rebase or merge left half-done makes every later step fail."""
+    gitdir = _run_git(root, ["git", "rev-parse", "--git-dir"], 15)
+    path = (gitdir.stdout or "").strip()
+    if not path:
+        return
+    if not os.path.isabs(path):
+        path = os.path.join(root, path)
+    if (os.path.isdir(os.path.join(path, "rebase-merge"))
+            or os.path.isdir(os.path.join(path, "rebase-apply"))):
+        _run_git(root, ["git", "rebase", "--abort"], 30)
+    if os.path.isfile(os.path.join(path, "MERGE_HEAD")):
+        _run_git(root, ["git", "merge", "--abort"], 30)
+
+
+def update_source_now(root=None, timeout=90, now=None, host=None):
+    """One-click update for a source checkout: match ``origin/main``.
+
+    Never refuses because of local work and never throws it away. Edited
+    tracked files and commits GitHub doesn't have are committed onto a
+    local ``nebula-backup/<host>-<stamp>`` branch first, then this checkout
+    moves to exactly what the other PC pushed. Untracked files are left
+    where they are. Nothing is pushed.
+
+    Returns ``{"ok", "updated", "message", "head", "backup"}``.
+    """
+    root = root or source_checkout_root()
+    if not root:
+        return {"ok": False, "updated": False,
+                "message": "Not a git checkout.", "head": "", "backup": ""}
+    try:
+        _abort_stuck_git(root)
+        fetch, _rewrite = _fetch_origin(root, timeout)
+        if fetch.returncode != 0:
+            err = (fetch.stderr or fetch.stdout or "fetch failed").strip()
+            return {"ok": False, "updated": False,
+                    "message": "Couldn't reach GitHub: %s" % err,
+                    "head": _head_oneline(root), "backup": ""}
+        remote = "origin/%s" % SYNC_BRANCH
+        remote_head = _rev_parse(root, remote)
+        if not remote_head:
+            return {"ok": False, "updated": False,
+                    "message": "No origin/main on GitHub to update from.",
+                    "head": _head_oneline(root), "backup": ""}
+        if _rev_parse(root, "HEAD") == remote_head:
+            started = _STARTED_HEAD.get(root)
+            if started and started != remote_head:
+                return {"ok": True, "updated": True,
+                        "message": "Updated to %s." % _head_oneline(root),
+                        "head": _head_oneline(root), "backup": ""}
+            return {"ok": True, "updated": False,
+                    "message": "Already on the latest (%s)." % _head_oneline(root),
+                    "head": _head_oneline(root), "backup": ""}
+
+        edits = bool(_tracked_changes(root))
+        local_ahead = _ahead_count(root, remote, "HEAD")
+        branch = (_run_git(
+            root, ["git", "rev-parse", "--abbrev-ref", "HEAD"], 15
+        ).stdout or "").strip()
+        backup = ""
+        if edits or local_ahead > 0 or branch != SYNC_BRANCH:
+            host = host or (
+                os.environ.get("COMPUTERNAME")
+                or os.environ.get("HOSTNAME")
+                or "machine")
+            if now is None:
+                stamp = time.strftime("%Y%m%d-%H%M%S")
+            elif hasattr(now, "strftime"):
+                stamp = now.strftime("%Y%m%d-%H%M%S")
+            else:
+                stamp = re.sub(r"[^0-9A-Za-z-]", "-", str(now))
+            backup = "%s%s-%s" % (
+                BACKUP_PREFIX, re.sub(r"[^0-9A-Za-z-]", "-", host).lower(),
+                stamp)
+            if edits:
+                add = _run_git(root, ["git", "add", "-u"], timeout)
+                if add.returncode != 0:
+                    err = (add.stderr or add.stdout or "git add failed").strip()
+                    return {"ok": False, "updated": False, "message": err,
+                            "head": _head_oneline(root), "backup": ""}
+                commit = _run_git(root, [
+                    "git",
+                    "-c", "user.name=Nebula",
+                    "-c", "user.email=nebula@local",
+                    "commit", "--no-verify", "-m",
+                    "nebula: local edits kept before update (%s)" % host,
+                ], timeout)
+                if commit.returncode != 0:
+                    err = (commit.stderr or commit.stdout
+                           or "commit failed").strip()
+                    return {"ok": False, "updated": False,
+                            "message": "Couldn't keep local edits: %s" % err,
+                            "head": _head_oneline(root), "backup": ""}
+            br = _run_git(root, ["git", "branch", "-f", backup, "HEAD"], 15)
+            if br.returncode != 0:
+                err = (br.stderr or br.stdout or "branch failed").strip()
+                return {"ok": False, "updated": False,
+                        "message": "Couldn't back up local work: %s" % err,
+                        "head": _head_oneline(root), "backup": ""}
+
+        co = _run_git(
+            root, ["git", "checkout", "-B", SYNC_BRANCH, remote], 60)
+        if co.returncode != 0:
+            err = (co.stderr or co.stdout or "checkout failed").strip()
+            tip = err.splitlines()[-1] if err else "checkout failed"
+            msg = "Couldn't switch to the latest: %s" % tip
+            if backup:
+                msg += " Local work is safe on %s." % backup
+            return {"ok": False, "updated": False, "message": msg,
+                    "head": _head_oneline(root), "backup": backup}
+        _run_git(root, ["git", "branch", "--set-upstream-to", remote,
+                        SYNC_BRANCH], 15)
+        _refresh_version()
+        head = _head_oneline(root)
+        msg = "Updated to %s." % head
+        if backup:
+            msg += " Your local edits are kept on %s." % backup
+        return {"ok": True, "updated": True, "message": msg,
+                "head": head, "backup": backup}
+    except Exception as exc:
+        out = _git_exc_result(exc, _head_oneline(root) if root else "")
+        out.update({"updated": False, "backup": ""})
+        return out
+
+
 def pull_source_update(root=None, timeout=90, branch=None):
     """Load origin/main. ``branch`` is ignored."""
     return load_source_snapshot(root=root, timeout=timeout)
@@ -734,12 +889,14 @@ def main(argv=None):
         result = save_source_snapshot()
     elif action in ("load", "pull"):
         result = load_source_snapshot()
+    elif action in ("update", "update-now"):
+        result = update_source_now()
     elif action == "check":
         result = check_for_update()
         print(result.get("message") or "")
         return 0 if result.get("status") == "current" else 1
     else:
-        print("usage: python -m obsauto.updater save|load|check")
+        print("usage: python -m obsauto.updater update|save|load|check")
         return 2
     print(result.get("message") or "")
     return 0 if result.get("ok") else 1

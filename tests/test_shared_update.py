@@ -59,7 +59,8 @@ check("no offer when current", offer_from_check({"status": "current"}) is None)
 dirty = offer_from_check({
     "status": "update", "kind": "source", "dirty": True, "head": "abc",
 })
-check("dirty source checkout is not prompted", dirty is None)
+check("dirty source checkout is still prompted (Update now backs it up)",
+      dirty is not None and dirty["kind"] == "source")
 offer = offer_from_check({
     "status": "update", "kind": "release",
     "release": {"tag": "v9.0.0"}, "message": "A newer build is on GitHub.",
@@ -75,11 +76,11 @@ source_offer = offer_from_check({
 }, "")
 check("source prompt tracks origin, not this PC",
       source_offer and source_offer["tag"] == "source:abc123")
-check("unpushed commits are not prompted",
+check("unpushed commits are still prompted",
       offer_from_check({
           "status": "update", "kind": "source", "dirty": False,
           "local_ahead": 2, "remote_head": "abc123",
-      }, "") is None)
+      }, "") is not None)
 stripped = names_only({
     "games": {"Terraria.exe": {
         "display_name": "Terraria", "appid": 105600,

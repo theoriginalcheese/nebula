@@ -75,7 +75,7 @@ path named here that doesn't exist).
 | `spike/gen_tokens.py` | - | Dev tool: regenerates `spike/web/tokens.css` from `design_v3.py` — run after changing tokens, commit the output |
 | `spike/webview_power.py` | `gpu_page_state`, `apply_webview_power` | TrySuspend + GPU-adapter preference from real window state |
 | `spike/udp_trigger.py` | `UdpTrigger` | Loopback UDP listener that saves the replay buffer on any datagram (`replay_udp_port`, off by default) - Stream Deck / automation / macropad entry point |
-| `obsauto/updater.py` | `check_for_update`, `save_source_snapshot`, `load_source_snapshot`, `relaunch_source`, `sync_source_checkout` (back-compat) | Updates: packaged = Releases; source = Save this machine / Load latest / Restart now on `main`. No wip shuttle |
+| `obsauto/updater.py` | `check_for_update`, `update_source_now`, `save_source_snapshot`, `relaunch_source`, `sync_source_checkout` | Updates = two buttons: Check for updates / Update now. Source: local edits go to a local `nebula-backup/*` branch, checkout matches `origin/main`, restart. Packaged = Releases exe swap. No wip shuttle |
 | `obsauto/monitor.py` | `Monitor` | Core loop: foreground/idle detection, ensure/launch OBS, start/stop + retarget recording, manual-stop hold-off (`Classifier.peek()` on UI paths - never network there) |
 | `obsauto/hotkey.py` | `register`, `unregister`, `hook`, `unhook` | Global hotkey toggle via low-level keyboard hook; callers must pair register/unregister or hook/unhook or stale hooks pile up |
 | `obsauto/admin_launch.py` | `should_elevate`, `maybe_relaunch_elevated` | Opt-in administrator relaunch so the dial hook can see keys aimed at an elevated window (HoYoPlay). Off unless `run_as_administrator` is set |

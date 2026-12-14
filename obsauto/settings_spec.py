@@ -86,8 +86,8 @@ GROUPS = (
      "alive the shell is. Every one of these is an override of a token that "
      "already exists, so nothing here can invent a colour."),
     ("updates", "Updates",
-     "Keep this install in sync with GitHub. Packaged builds check Releases; "
-     "source checkouts Save this machine / Load latest on main."),
+     "Nebula checks GitHub on its own. When something newer is there, "
+     "Update now installs it and restarts."),
     ("legacy", "Legacy",
      "Superseded, kept so an older config still resolves."),
 )

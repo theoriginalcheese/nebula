@@ -646,6 +646,74 @@ try:
 except Exception as exc:
     check("short download is refused", False, str(exc))
 
+# --- Update now: the laptop has conflicting edits, the desktop pushed --------
+from obsauto.updater import BACKUP_PREFIX, update_source_now
+
+upd = _tempfile.mkdtemp(prefix="nebula-update-")
+try:
+    ubare = os.path.join(upd, "origin.git")
+    os.makedirs(ubare)
+    _git(ubare, "init", "--bare", "-b", SYNC_BRANCH)
+    useed = os.path.join(upd, "seed")
+    os.makedirs(useed)
+    _git(useed, "init", "-b", SYNC_BRANCH)
+    _git(useed, "config", "user.email", "nebula-test@local")
+    _git(useed, "config", "user.name", "Nebula Test")
+    with open(os.path.join(useed, "toast.js"), "w", encoding="utf-8") as fh:
+        fh.write("one\n")
+    _git(useed, "add", "toast.js")
+    _git(useed, "commit", "-m", "seed")
+    _git(useed, "remote", "add", "origin", ubare)
+    _git(useed, "push", "-u", "origin", SYNC_BRANCH)
+    desk = os.path.join(upd, "desk")
+    lap = os.path.join(upd, "lap")
+    for clone in (desk, lap):
+        subprocess.run(["git", "clone", ubare, clone], check=True,
+                       capture_output=True, text=True)
+        _git(clone, "config", "user.email", "nebula-test@local")
+        _git(clone, "config", "user.name", "Nebula Test")
+
+    nothing = update_source_now(root=lap, host="LAP", now="t0")
+    check("update now with nothing new is a no-op",
+          nothing.get("ok") and not nothing.get("updated"),
+          nothing.get("message"))
+
+    with open(os.path.join(desk, "toast.js"), "w", encoding="utf-8") as fh:
+        fh.write("desktop\n")
+    _git(desk, "commit", "-am", "desktop change")
+    _git(desk, "push", "origin", SYNC_BRANCH)
+    with open(os.path.join(lap, "toast.js"), "w", encoding="utf-8") as fh:
+        fh.write("laptop\n")
+    with open(os.path.join(lap, "notes.md"), "w", encoding="utf-8") as fh:
+        fh.write("untracked\n")
+
+    res = update_source_now(root=lap, host="LAP", now="20261214-1400")
+    check("update now succeeds over conflicting local edits",
+          res.get("ok") and res.get("updated"), res.get("message"))
+    check("laptop now runs the desktop's code",
+          open(os.path.join(lap, "toast.js"), encoding="utf-8").read()
+          == "desktop\n")
+    check("laptop matches origin/main exactly",
+          _git(lap, "rev-parse", "HEAD").stdout
+          == _git(lap, "rev-parse", "origin/main").stdout)
+    backup = res.get("backup") or ""
+    check("local edits kept on a backup branch",
+          backup.startswith(BACKUP_PREFIX)
+          and _git(lap, "show", "%s:toast.js" % backup).stdout == "laptop\n",
+          backup)
+    check("untracked files are left alone",
+          os.path.isfile(os.path.join(lap, "notes.md")))
+    check("backup branch is not pushed",
+          backup not in _git(ubare, "branch", "--list").stdout)
+    check("update now leaves the tree on main",
+          _git(lap, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+          == SYNC_BRANCH)
+except Exception as exc:
+    check("update now temp-repo", False, str(exc))
+finally:
+    shutil.rmtree(upd, ignore_errors=True)
+
+
 failed = 0
 for name, passed, detail in results:
     mark = "PASS" if passed else "FAIL"
