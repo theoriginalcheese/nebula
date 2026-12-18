@@ -2171,7 +2171,7 @@ class Monitor:
         self.on_connection_change(bool(connected))
 
     def _enforce_mic_policy(self, call_state, record_status=None):
-        """Point mics off the AirPods and mute them during ZZZ off-call.
+        """Point mics off the AirPods and mute them unless a Discord call is live.
 
         Read-only towards the recording: device and mute only. A failure
         here must not stop the poll loop, and it must not be logged on

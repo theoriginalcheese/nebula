@@ -59,8 +59,8 @@ than deleting them, so you can switch any of them back on by hand.
   copy the game onto the others. Brave is kept muted. A new audio capture is only made for an
   app that is actually playing sound.
 - **Microphones.** Nebula never opens an AirPods microphone, because that drops the headset
-  into its low-quality call mode. While Zenless Zone Zero is the game, mics stay muted unless
-  a Discord call is confirmed. Leaving the game puts the faders back.
+  into its low-quality call mode. The fifine stays selected when it is plugged in. The live
+  mic is unmuted only while a Discord call is confirmed, and muted when there is no call.
 
 The audio and mic rules are tuned for the author's setup. See `obsauto/audio_routes.py`
 and `obsauto/mic_policy.py` if yours differs.

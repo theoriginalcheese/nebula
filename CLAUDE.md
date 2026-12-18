@@ -126,7 +126,7 @@ path named here that doesn't exist).
 | `obsauto/teracopy.py` | `find_exe()`, `copy_into()` | TeraCopy CLI helper for bulk NAS transfer (soft optional); Nebula still SHA-256 verifies both ends afterwards |
 | `obsauto/audio_detect.py` | `AudioKeepAlive` | Detect whether a watched app (e.g. Discord) is producing audio |
 | `obsauto/discord_detect.py` | `discord_voice_active()`, `discord_call_state()` | Detect an *active* Discord voice/video call (not merely Discord.exe open) - holds a recording across game switches. `discord_call_state` keeps "unknown" separate from "no" |
-| `obsauto/mic_policy.py` | `enforce`, `choose_device`, `zzz_mic_muted` | Never open the AirPod mic; mute mics during ZZZ unless a Discord call is live |
+| `obsauto/mic_policy.py` | `enforce`, `choose_device`, `call_mic_muted` | Never open the AirPod mic; keep the fifine selected; unmute the live mic only during a Discord call |
 | `obsauto/audio_routes.py` | `enforce`, `classify`, `plan` | Game, mic, Discord and music/browser on their own tracks; Brave stays muted |
 | `obsauto/window_id.py` | `encode_obs_window_id` | OBS `Title:Class:Exe` escaping, shared so the audio router and the monitor do not import each other |
 | `obsauto/obs_layout.py` | `apply_obs_layout`, `clear_stop_hotkey`, `captures_to_deactivate` | On connect, after every update: create Nebula's three capture sources if missing, switch foreign capture sources off without deleting them, and clear any key on Stop Recording (the dial stops it) |
@@ -192,8 +192,9 @@ anything is evaluated in it (`spike/webview_power.py`).
   active audio session. The split applies from the next file; an open recording is left
   running.
 - **Mic policy** (`obsauto/mic_policy.py`): never open an AirPods mic ("Not fake pods" on
-  these machines); during ZZZ, mute mics only when the Discord check is **sure** there is no
-  call - "unknown" leaves the fader alone. Leaving ZZZ restores each fader.
+  these machines); keep the fifine selected when it is plugged in; unmute the live mic only
+  when the Discord check is **sure** there is a call, and mute it when the check is sure
+  there is no call. "unknown" leaves the fader alone.
 - **Discord call hold**: an active call (`discord_detect.discord_call_state`, which keeps
   "unknown" distinct from "no") holds one recording across game switches.
 - **Manual stop hold-off**: after the user presses Stop, the same game is not re-recorded

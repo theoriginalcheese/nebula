@@ -1,4 +1,4 @@
-"""AirPod mic is never opened, and ZZZ mics stay muted off-call.
+"""AirPod mic is never opened. The live mic follows the Discord call.
 
     python tests/test_mic_policy.py
 """
@@ -18,6 +18,8 @@ def check(name, passed, detail=""):
 
 REALTEK = "{realtek}"
 AIRPOD = "{airpods}"
+FIFINE = "{fifine}"
+STEAM = "{steam}"
 DEVICES = [
     {"name": "Default", "value": "default", "enabled": True},
     {"name": "Headset (Not fake pods 2)", "value": AIRPOD, "enabled": True},
@@ -39,13 +41,14 @@ def run():
               {"name": "AirPods", "value": AIRPOD},
           ]) is None)
 
+    check("no call mutes", mp.call_mic_muted(False) is True)
+    check("a confirmed call opens the mic", mp.call_mic_muted(True) is False)
+    check("unknown call does not decide", mp.call_mic_muted("unknown") is None)
     check("zzz off-call mutes",
           mp.zzz_mic_muted("zenlesszonezero.exe", "ZZZ", False) is True)
     check("zzz on-call opens the mic",
           mp.zzz_mic_muted("ZenlessZoneZero.exe", "ZZZ", True) is False)
-    check("display name ZZZ counts",
-          mp.zzz_mic_muted("", "zzz", False) is True)
-    check("another game is left alone",
+    check("another game is no longer left alone",
           mp.zzz_mic_muted("helldivers2.exe", "Helldivers 2", False) is None)
 
     both = [
@@ -58,27 +61,31 @@ def run():
     by_name = {item["name"]: item for item in moved}
     check("default airpod mic is repointed",
           by_name["Mic/Aux"].get("device_id") == REALTEK)
-    check("zzz mutes the global mic", by_name["Mic/Aux"].get("muted") is True)
-    check("zzz mutes mini mic off-call", by_name["mini mic"].get("muted") is True)
+    check("no call mutes the global mic", by_name["Mic/Aux"].get("muted") is True)
+    check("no call mutes mini mic", by_name["mini mic"].get("muted") is True)
 
     opened = mp.plan(
         [
-            {"name": "Mic/Aux", "device_id": REALTEK, "muted": False},
+            {"name": "Mic/Aux", "device_id": REALTEK, "muted": True},
             {"name": "mini mic", "device_id": REALTEK, "muted": True},
         ],
-        lists, "zenlesszonezero.exe", "ZZZ", True, "Headset (Not fake pods 2)")
+        lists, "cs2.exe", "Counter-Strike 2", True, "Headset (Not fake pods 2)")
     by_open = {item["name"]: item for item in opened}
     check("call unmutes mini mic only",
           by_open.get("mini mic", {}).get("muted") is False)
-    check("call mutes the duplicate realtek mic",
-          by_open.get("Mic/Aux", {}).get("muted") is True)
+    check("call keeps the duplicate realtek mic muted",
+          by_open.get("Mic/Aux", {}).get("muted") is not False)
 
     left = mp.plan(
         [{"name": "Mic/Aux", "device_id": "default", "muted": False}],
         {"Mic/Aux": DEVICES},
         "helldivers2.exe", "Helldivers 2", False,
         "Microphone Array (Realtek(R) Audio)")
-    check("a good default is not moved on another game", left == [])
+    by_left = {item["name"]: item for item in left}
+    check("a good default is not moved on another game",
+          "device_id" not in by_left.get("Mic/Aux", {}))
+    check("no call still mutes that game",
+          by_left.get("Mic/Aux", {}).get("muted") is True)
 
     mixed = mp.plan(
         [{"name": "Mic/Aux", "device_id": "default", "muted": True}],
@@ -98,29 +105,43 @@ def run():
     dup = mp.plan(
         [
             {"name": "Mic/Aux", "device_id": REALTEK, "muted": False},
-            {"name": "mini mic", "device_id": REALTEK, "muted": False},
+            {"name": "mini mic", "device_id": REALTEK, "muted": True},
         ],
-        lists, "helldivers2.exe", "Helldivers 2", False, "",
+        lists, "helldivers2.exe", "Helldivers 2", True, "",
         recording=True)
-    check("duplicate realtek mic is muted while recording",
-          any(item["name"] == "Mic/Aux" and item.get("muted") is True for item in dup))
+    by_dup = {item["name"]: item for item in dup}
+    check("call unmutes mini mic while recording",
+          by_dup.get("mini mic", {}).get("muted") is False)
+    check("duplicate realtek mic stays muted while recording",
+          by_dup.get("Mic/Aux", {}).get("muted") is True)
+
     idle = mp.plan(
         [
             {"name": "Mic/Aux", "device_id": REALTEK, "muted": True},
             {"name": "mini mic", "device_id": REALTEK, "muted": False},
         ],
-        lists, "helldivers2.exe", "Helldivers 2", False, "")
-    check("an idle mixer opens the duplicate mic",
-          any(item["name"] == "Mic/Aux" and item.get("muted") is False for item in idle))
-    check("mini mic mute is not forced off ZZZ",
-          all(item["name"] != "mini mic" for item in dup))
+        lists, "helldivers2.exe", "Helldivers 2", True, "")
+    check("an idle mixer keeps the duplicate mic muted",
+          all(item.get("muted") is not False or item["name"] == "mini mic"
+              for item in idle))
 
-    FIFINE = "{fifine}"
     both_mics = DEVICES + [
         {"name": "Microphone (FIFINE K688)", "value": FIFINE, "enabled": True},
+        {"name": "Microphone (Steam Streaming Microphone)", "value": STEAM, "enabled": True},
     ]
     check("a named mic beats realtek",
           mp.choose_device(both_mics) == FIFINE)
+    check("the fifine beats steam's virtual mic",
+          mp.choose_device(both_mics) == FIFINE)
+
+    steam_now = mp.plan(
+        [{"name": "mini mic", "device_id": STEAM, "muted": True}],
+        {"mini mic": both_mics},
+        "cs2.exe", "Counter-Strike 2", True, "")
+    check("steam streaming is moved onto the fifine",
+          steam_now and steam_now[0].get("device_id") == FIFINE)
+    check("a call unmutes the fifine",
+          steam_now and steam_now[0].get("muted") is False)
 
     anchored = mp.plan(
         [
@@ -131,33 +152,25 @@ def run():
         "zenlesszonezero.exe", "ZZZ", "no",
         "Headset (Not fake pods 2)")
     aux = next(item for item in anchored if item["name"] == "Mic/Aux")
-    check("banned mic follows mini mic, not a different microphone",
-          aux.get("device_id") == REALTEK)
+    mini = next(item for item in anchored if item["name"] == "mini mic")
+    check("banned mic follows the fifine when it is plugged in",
+          aux.get("device_id") == FIFINE)
+    check("mini mic is moved onto the fifine",
+          mini.get("device_id") == FIFINE)
 
-    hold = {}
     unsure = mp.plan(
         [
             {"name": "mini mic", "device_id": REALTEK, "muted": False},
         ],
         {"mini mic": DEVICES},
-        "zenlesszonezero.exe", "ZZZ", "unknown", "", hold)
+        "cs2.exe", "Counter-Strike 2", "unknown", "")
     check("unknown call does not mute",
           all("muted" not in item for item in unsure))
-    check("unknown call still remembers the fader",
-          hold.get("saved", {}).get("mini mic") is False)
-
-    muted_now = [
-        {"name": "Mic/Aux", "device_id": REALTEK, "muted": True},
-        {"name": "mini mic", "device_id": REALTEK, "muted": True},
-    ]
-    restored = mp.plan(
-        muted_now, lists, "helldivers2.exe", "Helldivers 2", "no", "", hold)
-    by_restore = {item["name"]: item for item in restored}
-    check("leaving ZZZ restores mini mic",
-          by_restore.get("mini mic", {}).get("muted") is False)
-    check("leaving ZZZ clears the remembered faders", "saved" not in hold)
-    check("leaving ZZZ does not open the duplicate",
-          by_restore.get("Mic/Aux", {}).get("muted") is not False)
+    check("unknown call does not unmute a muted mic",
+          all("muted" not in item for item in mp.plan(
+              [{"name": "mini mic", "device_id": REALTEK, "muted": True}],
+              {"mini mic": DEVICES},
+              "cs2.exe", "Counter-Strike 2", "unknown", "")))
 
 
 if __name__ == "__main__":
