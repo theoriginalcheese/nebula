@@ -9,8 +9,10 @@ still sees the click. Gestures become the same kinds the knob already uses:
   swipe left        nav_no   close, or keep the current game on the chooser
 
 USB report 0x01 (64 bytes) and Bluetooth full report 0x31 (78 bytes) carry
-the touchpad. A Bluetooth pad starts in a short 0x01 report with no touch
-data; reading feature 0x05 asks it for the full reports.
+the touchpad. A Bluetooth pad that is still sending the short 0x01 report
+has no touch data; Nebula does not switch the pad into full reports, because
+that change is visible to every program reading it. Steam or a game usually
+turns the full reports on.
 
 Touch bytes, including the report id:
   USB  click = byte 10 bit 1; fingers at 33 and 37
@@ -35,10 +37,10 @@ SWIPE_Y = 140
 # still counts as moving the highlight.
 SWIPE_X = 220
 RESCAN_SECONDS = 5.0
-CLICK_GAP_S = 0.18          # ignore a bounce on the same press
+CLICK_GAP_S = 0.40          # a second click this soon is the open, not a run
+DRIFT = 80                  # rebase after this much travel that did not swipe
 
 _GENERIC_READ = 0x80000000
-_GENERIC_WRITE = 0x40000000
 _FILE_SHARE_READ = 0x1
 _FILE_SHARE_WRITE = 0x2
 _OPEN_EXISTING = 3
@@ -46,21 +48,23 @@ _INVALID_HANDLE = ctypes.c_void_p(-1).value
 
 
 def _finger(buf, offset):
-    """(active, x, y) for one 4-byte touch slot, or None if the report is short."""
+    """(active, ident, x, y) for one 4-byte touch slot, or None if short."""
     if offset + 4 > len(buf):
         return None
     contact, x_lo, mixed, y_hi = buf[offset:offset + 4]
     active = (contact & 0x80) == 0
+    ident = contact & 0x7F
     x = x_lo | ((mixed & 0x0F) << 8)
     y = (mixed >> 4) | (y_hi << 4)
-    return active, x, y
+    return active, ident, x, y
 
 
 def parse_touch(report):
     """``(click, finger)`` from one input report, or None.
 
-    ``finger`` is ``(x, y)`` while one finger is down, else None. A second
-    finger is ignored: the dial is a one-finger gesture.
+    ``finger`` is ``(ident, x, y)`` while a finger is down, else None. The
+    dial follows one finger: the lowest slot that is down. The ident is what
+    tells a lift-and-replace apart from a swipe.
     """
     if not report:
         return None
@@ -77,7 +81,7 @@ def parse_touch(report):
     for offset in slots:
         parsed = _finger(report, offset)
         if parsed and parsed[0]:
-            finger = (parsed[1], parsed[2])
+            finger = (parsed[1], parsed[2], parsed[3])
             break
     return click, finger
 
@@ -89,6 +93,7 @@ class TouchGestures:
         self._click = False
         self._last_click = 0.0
         self._origin = None
+        self._ident = None
         self._closed_swipe = False
         self._suppress_swipe = False
 
@@ -111,29 +116,40 @@ class TouchGestures:
 
         if finger is None:
             self._origin = None
+            self._ident = None
             self._closed_swipe = False
             if not click:
                 self._suppress_swipe = False
             return kinds
 
+        ident, x, y = finger
         if self._suppress_swipe or click:
             return kinds
 
-        if self._origin is None:
-            self._origin = finger
+        # A new contact, or the other finger taking over after a lift, is a
+        # fresh start. The jump between the two positions is not a swipe.
+        if self._origin is None or ident != self._ident:
+            self._ident = ident
+            self._origin = (x, y)
             return kinds
 
-        dx = finger[0] - self._origin[0]
-        dy = finger[1] - self._origin[1]
+        dx = x - self._origin[0]
+        dy = y - self._origin[1]
         if (not self._closed_swipe and dx <= -SWIPE_X
                 and abs(dx) > abs(dy)):
             kinds.append("nav_no")
             self._closed_swipe = True
-            self._origin = finger
+            self._origin = (x, y)
             return kinds
         if abs(dy) >= SWIPE_Y and abs(dy) >= abs(dx):
             kinds.append("nav_down" if dy > 0 else "nav_up")
-            self._origin = finger
+            self._origin = (x, y)
+            return kinds
+        # Sideways drift would otherwise pin the origin and make the next
+        # vertical swipe fail the axis check. Incomplete vertical travel
+        # keeps the origin, so a slow swipe still counts.
+        if abs(dx) >= DRIFT and abs(dx) > abs(dy):
+            self._origin = (x, y)
         return kinds
 
 
@@ -150,6 +166,7 @@ class PadDial:
         self._hlock = threading.Lock()
         self._gestures = {}     # path -> TouchGestures
         self._logged = False
+        self._short_logged = False
 
     def start(self):
         if os.name != "nt":
@@ -206,30 +223,11 @@ class PadDial:
             ctypes.c_wchar_p, wintypes.DWORD, wintypes.DWORD,
             ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p]
         share = _FILE_SHARE_READ | _FILE_SHARE_WRITE
-        # Write is only so HidD_GetFeature can ask a Bluetooth pad for full
-        # reports. If another app holds write, read-only still sees USB.
         handle = k32.CreateFileW(
-            path, _GENERIC_READ | _GENERIC_WRITE, share,
-            None, _OPEN_EXISTING, 0, None)
-        if not handle or handle == _INVALID_HANDLE:
-            handle = k32.CreateFileW(
-                path, _GENERIC_READ, share, None, _OPEN_EXISTING, 0, None)
+            path, _GENERIC_READ, share, None, _OPEN_EXISTING, 0, None)
         if not handle or handle == _INVALID_HANDLE:
             return None
         return handle
-
-    def _enable_full_reports(self, handle):
-        """Ask a Bluetooth DualSense for report 0x31. Harmless on USB."""
-        try:
-            hid = ctypes.windll.hid
-            hid.HidD_GetFeature.argtypes = [
-                ctypes.c_void_p, ctypes.c_void_p, wintypes.ULONG]
-            hid.HidD_GetFeature.restype = wintypes.BOOL
-            buf = ctypes.create_string_buffer(41)
-            buf[0] = 0x05
-            hid.HidD_GetFeature(ctypes.c_void_p(handle), buf, 41)
-        except Exception:
-            pass
 
     def _read(self, path):
         k32 = ctypes.windll.kernel32
@@ -239,7 +237,6 @@ class PadDial:
         handle = self._open(path)
         if handle is None:
             return
-        self._enable_full_reports(handle)
         with self._hlock:
             self._handles[path] = handle
         gestures = self._gestures.setdefault(path, TouchGestures())
@@ -249,8 +246,16 @@ class PadDial:
             while not self._stop.is_set():
                 if not k32.ReadFile(handle, buf, len(buf), ctypes.byref(got), None):
                     break
-                sample = parse_touch(buf.raw[:got.value])
+                raw = buf.raw[:got.value]
+                sample = parse_touch(raw)
                 if sample is None:
+                    if (raw and raw[0] == 0x01 and len(raw) < 41
+                            and not self._short_logged):
+                        self._short_logged = True
+                        self._log("[Dial] DualSense is sending short "
+                                  "Bluetooth reports, so the touchpad is "
+                                  "quiet until a game or Steam asks for "
+                                  "the full ones")
                     continue
                 if not self._logged:
                     self._logged = True
