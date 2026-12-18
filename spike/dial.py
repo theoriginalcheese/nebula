@@ -374,6 +374,18 @@ class DialKnob:
                 self._swallowed.add(key)
             return (not swallow), action
 
+    def handle_kind(self, kind):
+        """A dial action from something that is not a key, such as the pad.
+
+        Returns the action dict, or None. There is no key to swallow, and a
+        held pad click is one edge: the reader only reports the press.
+        """
+        if kind not in _HELD:
+            return None
+        with self._lock:
+            _swallow, action = self._edge(kind)
+            return action
+
     def note_closed(self, token):
         """Release volume keys. A late call from an older close does not
         shut a menu that has already opened again."""

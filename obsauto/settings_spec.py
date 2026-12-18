@@ -206,6 +206,11 @@ FIELDS = (
                "Turning this on asks Windows and restarts Nebula. Leave it "
                "off if you do not want that. A recording in progress waits "
                "until the next start."),
+    Field("dial_from_dualsense", "Dial from the PS5 touchpad", "bool", "hotkey",
+          hint="Click the DualSense touchpad to open the dial, swipe up or "
+               "down to move, click again to run the row, swipe left to "
+               "close. The game still sees the click. Turn this off if a "
+               "game needs the pad to itself."),
 
     # ---- game-list sync (NAS hub + optional GitHub) ----
     Field("games_sync_nas", "Sync via NAS", "bool", "gamesync",

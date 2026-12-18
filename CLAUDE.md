@@ -102,6 +102,7 @@ path named here that doesn't exist).
 | `obsauto/monitor.py` | `Monitor` | Core loop: foreground/idle detection, ensure/launch OBS, start/stop + retarget recording, manual-stop hold-off (`Classifier.peek()` on UI paths - never network there) |
 | `obsauto/emulators.py` | `is_emulator`, `game_from_title` | An emulator is one process whatever it plays, so the game comes from its window title (Lichii) and the bare library window never records |
 | `obsauto/gamepad_activity.py` | `parse_state`, `is_active`, `mark_active`, `idle_seconds` | Reads a PlayStation pad's HID reports (shared, read-only) so pad play counts as activity; Windows' idle clock only sees keyboard and mouse |
+| `obsauto/dualsense_dial.py` | `parse_touch`, `TouchGestures`, `PadDial` | DualSense touchpad as a second dial: click opens or runs, swipe walks, swipe left closes. Shared HID, nothing swallowed |
 | `obsauto/hotkey.py` | `register`, `unregister`, `hook`, `unhook` | Global hotkey toggle via low-level keyboard hook; callers must pair register/unregister or hook/unhook or stale hooks pile up |
 | `obsauto/admin_launch.py` | `should_elevate`, `maybe_relaunch_elevated` | Opt-in administrator relaunch so the dial hook can see keys aimed at an elevated window (HoYoPlay). Off unless `run_as_administrator` is set |
 | `obsauto/fsprobe.py` | `isdir_within`, `filesize_within` | Bounded filesystem probes: `os.path.isdir` on a dead mapped/SMB drive blocks 20–60s, so probe with a worker + timeout; negative verdicts memoised ~10s |

@@ -119,7 +119,9 @@ and `obsauto/mic_policy.py` if yours differs.
   [docs/NATIVE-BUILD.md](docs/NATIVE-BUILD.md).
 - **Dial** (optional). Turning a K762 knob opens a menu: open Nebula, pause or resume,
   stop, record a game (scans for open games and starts the best one, or offers to switch
-  while recording), and delete this clip (which needs a second press).
+  while recording), and delete this clip (which needs a second press). A DualSense
+  touchpad does the same job: click the pad to open, swipe up or down to move, click
+  again to run the row, swipe left to close. The game still sees the click.
 - **Game chooser.** When two or three games are open, Nebula records the best one
   (HoYoverse first) and a toast shows each game with its icon. Click a tile, or turn and
   press the dial knob, to record another; leave it and the best one carries on.
@@ -175,6 +177,7 @@ These are the ones people usually change:
 | `replay_udp_port` | `0` (off) | Loopback UDP port that saves a replay |
 | `palette_hotkey` | `ctrl+k` | Opens the command palette |
 | `run_as_administrator` | `false` | Lets the dial hear the knob while an admin window (e.g. HoYoPlay) is in front. Asks Windows once. |
+| `dial_from_dualsense` | `true` | DualSense touchpad opens and walks the dial. Turn off if a game needs the pad. |
 | `shared_games_url` | this repo's `shared-games` branch | Where the shared game list comes from. Blank turns the pull off. |
 | `github_gamedata_repo` | *(empty)* | Optional private repo (`owner/name`) for your own `games.json` |
 | `github_token` | *(empty)* | Token with `repo` scope, needed only to upload to that repo. **Stays in this PC's config.json.** |

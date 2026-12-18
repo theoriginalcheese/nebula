@@ -84,6 +84,10 @@ DEFAULTS = {
     # cannot see keys aimed at an admin window unless Nebula is admin too.
     # Turning it on asks Windows and restarts. See obsauto/admin_launch.py.
     "run_as_administrator": False,
+    # DualSense touchpad as a second dial: click to open, swipe to move,
+    # click to run, swipe left to close. The pad is read beside the game,
+    # so a title that uses the touchpad still sees the click.
+    "dial_from_dualsense": True,
     # Legacy folder-based sync for games.json / steam_appid_cache.json (was
     # OneDrive). Superseded by the GitHub sync below, which is instant and
     # reliable; leave blank. Kept so an old config still resolves.

@@ -2179,6 +2179,7 @@ class NebulaHost:
         self._unbind_dial()
         self._dial_hook = hotkey_mod.hook(
             self._on_dial_event, suppress=True, on_log=self._log)
+        self._bind_pad_dial()
         if self._dial_hook:
             self._log("[Dial] watching numpad 0 (Num Lock either way), "
                       "numpad 8/2 to move, 6 to run, 3 to close, "
@@ -2195,6 +2196,34 @@ class NebulaHost:
         handle = getattr(self, "_dial_hook", None)
         self._dial_hook = None
         hotkey_mod.unhook(handle, on_log=self._log)
+        self._unbind_pad_dial()
+
+    def _bind_pad_dial(self):
+        self._unbind_pad_dial()
+        if not self.config.get("dial_from_dualsense", True):
+            return
+        from obsauto.dualsense_dial import PadDial
+        watcher = PadDial(self._on_pad_dial, on_log=self._log)
+        self._pad_dial = watcher
+        watcher.start()
+        self._log("[Dial] DualSense touchpad: click to open, swipe to move, "
+                  "click to run, swipe left to close")
+
+    def _unbind_pad_dial(self):
+        watcher = getattr(self, "_pad_dial", None)
+        self._pad_dial = None
+        if watcher is not None:
+            try:
+                watcher.stop()
+            except Exception as exc:
+                self._log("[Dial] pad watcher stop failed: %s" % exc)
+
+    def _on_pad_dial(self, kind):
+        if self._quitting:
+            return
+        action = self._dial.handle_kind(kind)
+        if action:
+            self.call_soon(lambda a=action: self._dial_perform(a))
 
     def _on_dial_event(self, event):
         if self._quitting:

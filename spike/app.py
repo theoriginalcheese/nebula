@@ -1875,7 +1875,8 @@ class Api:
         if (self._host and key in (
                 "toggle_hotkey", "toggle_hotkey_scancode",
                 "replay_hotkey", "replay_hotkey_scancode",
-                "palette_hotkey", "replay_udp_port")):
+                "palette_hotkey", "replay_udp_port",
+                "dial_from_dualsense")):
             try:
                 # Rebind the keys only. start_replay() built a new
                 # ReplayBuffer at armed=False while OBS's buffer kept

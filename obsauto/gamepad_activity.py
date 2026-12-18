@@ -124,6 +124,11 @@ _OPEN_EXISTING = 3
 _INVALID_HANDLE = ctypes.c_void_p(-1).value
 
 
+def pad_paths():
+    """Device paths of every connected DualSense HID interface."""
+    return _pad_paths()
+
+
 def _pad_paths():
     """Device paths of every connected DualSense HID interface."""
     if os.name != "nt":
