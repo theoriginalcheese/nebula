@@ -1,0 +1,94 @@
+# Tag vX.Y.Z -> GitHub Release with Nebula.exe attached.
+#
+# Packaged users download from /releases/latest. The in-app updater only
+# installs a Release that carries an exe named Nebula.exe. A tag with no
+# Release (v4.2.3, v4.2.4) shows up as "no exe yet".
+#
+# The version guard fails the job when the tag disagrees with
+# obsauto/version.py. Never launch the built exe: that records for real.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to release, e.g. v4.2.5"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Resolve tag
+        id: tag
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = if ("${{ inputs.tag }}" -ne "") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          if ($tag -notmatch '^v\d+\.\d+\.\d+$') {
+            throw "Tag '$tag' is not vX.Y.Z"
+          }
+          "name=$tag" >> $env:GITHUB_OUTPUT
+          "version=$($tag.Substring(1))" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          pip install --disable-pip-version-check -r requirements.txt
+          pip install --disable-pip-version-check pyinstaller
+
+      - name: Guard tag == obsauto.version.__version__
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $src = (python -c "from obsauto.version import __version__; print(__version__)").Trim()
+          $want = "${{ steps.tag.outputs.version }}"
+          if ($src -ne $want) {
+            throw "Tag ${{ steps.tag.outputs.name }} is v$want but version.py says $src"
+          }
+
+      - name: Build (pyinstaller nebula-v4.spec)
+        run: pyinstaller nebula-v4.spec
+
+      - name: Copy dist/Nebula-v4.exe to Nebula.exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not (Test-Path dist/Nebula-v4.exe)) {
+            throw "dist/Nebula-v4.exe was not built"
+          }
+          Copy-Item dist/Nebula-v4.exe Nebula.exe
+
+      - name: Create Release if missing and upload Nebula.exe
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = "${{ steps.tag.outputs.name }}"
+          $ver = "${{ steps.tag.outputs.version }}"
+          $ErrorActionPreference = "Continue"
+          gh release view $tag *> $null
+          $missing = $LASTEXITCODE -ne 0
+          $ErrorActionPreference = "Stop"
+          if ($missing) {
+            gh release create $tag --title "Nebula $ver" --generate-notes
+          }
+          gh release upload $tag Nebula.exe --clobber

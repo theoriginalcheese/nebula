@@ -1,0 +1,33 @@
+---
+description: >-
+  Cutting a packaged release: bump version.py + README, commit on main, push,
+  tag vX.Y.Z, and the GitHub Release must carry Nebula.exe. Load when cutting
+  a version or when a tag shows "no exe yet".
+alwaysApply: true
+---
+
+# Nebula — cutting a packaged release
+
+Two install paths, two update channels:
+
+- **Source checkouts** (both PCs) update from `origin/main` via Check for updates → Update now.
+- **Packaged installs** (the friend) download `Nebula.exe` from GitHub Releases:
+  https://github.com/theoriginalcheese/nebula/releases/latest
+  The in-app updater only installs a Release that has an exe asset named `Nebula.exe`.
+
+## Steps, in order
+
+1. Bump `obsauto/version.py` (`__version__`) **and** the README current source
+   version — same commit.
+2. Commit on `main` (plain-sentence subject) and push.
+3. Tag that exact commit `vX.Y.Z` and push the tag.
+4. `.github/workflows/release.yml` builds it (`pyinstaller nebula-v4.spec`) and
+   attaches the exe as **Nebula.exe** to the GitHub Release for that tag.
+
+## Hard rules
+
+- Never leave a tag without a Release + `Nebula.exe`. A tag with no Release is
+  reported as "no exe yet" — that is why v4.2.3/v4.2.4 went missing.
+- The workflow fails if the tag (minus `v`) ≠ `obsauto.version.__version__`;
+  bump and tag must be the same commit.
+- Never launch the built exe on this PC — launching Nebula records for real.

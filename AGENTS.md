@@ -16,6 +16,8 @@ uncommitted or on a side branch. The commit subject is the changelog Anthony
 reads, so write one plain sentence about what changed. Never write
 `wip`/`fix`. The hook in `.githooks/` pushes for you. Check that `git status -sb`
 is not ahead. Full rule: `CLAUDE.md` → "Every change goes to GitHub".
+A version bump is not done until the GitHub Release for that tag has
+`Nebula.exe` attached — see rule `nebula-release`.
 
 ## Automatic — you do not invoke these
 
@@ -40,6 +42,7 @@ Nothing here is in context until you ask for it. Reach for it by name.
 | A pane looks right but feels cheap; adding transition/hover/focus/empty states | skill **`nebula-polish`** — the checklist a screenshot can't verify |
 | "Is this the exe or the checkout?"; something looks stale after an edit | rule **`nebula-identity`** — full exe-vs-source contract |
 | Working the handoff inbox / a `t0NN` task | rule **`handoff`** |
+| Cutting a packaged version / friend download missing | rule **`nebula-release`** — tag, GitHub Release, `Nebula.exe` |
 | Module map, invariants, v4 traps | **`CLAUDE.md`** (~29KB — read the section, not the file) |
 | The UI contract itself | **`design/ui-v3/BUILD-SPEC.md`** — outranks the frames, which outrank everything else |
 | A Claude Design file that is not in the repo | `python tools/pull_design.py` (update window) or `--file "Name.dc.html" --into design/<slug>`. Direct design-server read. Do not start a Claude chat and do not ask Anthony to export |
