@@ -6,7 +6,7 @@ Nebula is a Windows tray app that notices when you start a game, tells **OBS** t
 over obs-websocket v5, and files the clip into a folder named after the game. You never have
 to remember to press record. It pauses when you go idle and stops when you quit the game.
 
-- Current source version: **4.2.4** (`obsauto/version.py`).
+- Current source version: **4.2.5** (`obsauto/version.py`).
 - Latest download: [releases/latest](https://github.com/theoriginalcheese/nebula/releases/latest).
 - Windows 10 or 11. The window is HTML in a WebView2 control, which Windows 11 and any recent
   Edge already include.
