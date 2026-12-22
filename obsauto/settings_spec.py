@@ -55,8 +55,8 @@ class Field:
 # ---- groups, in the order the view stacks them ---------------------------
 GROUPS = (
     ("obs", "OBS connection",
-     "obs-websocket v5. The port and password come from OBS's own "
-     "Tools \u2192 WebSocket Server Settings."),
+     "The port and password come from OBS's own Tools \u2192 WebSocket "
+     "Server Settings. Needs obs-websocket v5."),
     ("recording", "Recording",
      "Where clips land, and how eagerly Nebula starts and pauses them."),
     ("replay", "Instant replay",
@@ -112,17 +112,16 @@ FIELDS = (
     Field("default_capture_mode", "When a game launches", "choice", "recording",
           choices=("record", "buffer", "both"),
           hint="The default for games you haven't set individually. "
-               "record starts a clip. buffer only arms the replay buffer "
-               "(save it with the replay key). both does both. "
+               "Record starts a clip. Buffer only arms the replay buffer "
+               "(save it with the replay key). Both does both. "
                "Change one game from its row in Games."),
     Field("idle_timeout_seconds", "Idle timeout", "int", "recording",
           minimum=1, maximum=3600,
-          hint="Seconds of no input before recording auto-pauses. The "
-               "dashboard's Idle timeout slider writes this same value."),
+          hint="Recording pauses itself after this long with no input."),
     Field("min_clip_seconds", "Minimum clip", "int", "recording",
           minimum=0, maximum=3600,
-          hint="Clips shorter than this go to the Recycle Bin when they "
-               "finish \u2014 catches a game window that only flickered. "
+          hint="Shorter clips go to the Recycle Bin when they finish. "
+               "It catches a game window that only flickered. "
                "Measured as what OBS actually wrote, so sitting paused does "
                "not save a short clip. 0 keeps everything."),
     Field("poll_interval_seconds", "Poll interval", "int", "recording",
@@ -239,12 +238,12 @@ FIELDS = (
                "available."),
     Field("nas_offload_mode", "Mode", "choice", "offload",
           choices=("copy", "move"),
-          hint="copy keeps both copies. move frees local space, but only ever "
+          hint="Copy keeps both copies. Move frees local space, but only ever "
                "deletes the original after the NAS copy is SHA-256 verified."),
     Field("nas_offload_date_folders", "Month folders on NAS", "bool", "offload",
-          hint="On: clips land in <Game>/YYYY-MM/ (the clip's own month), "
-               "e.g. Elden Ring/2026-08/. Off: straight into <Game>/. Only "
-               "affects new copies - nothing already on the NAS moves."),
+          hint="Sorts each game's clips by month, e.g. Elden Ring/2026-08/. "
+               "Off puts them straight in the game's folder. Only affects new "
+               "copies; nothing already on the NAS moves."),
     Field("nas_offload_interval_hours", "Auto sync every", "int", "offload",
           minimum=0, maximum=168,
           hint="Hours between backlog scans when the NAS is reachable. "
@@ -277,6 +276,11 @@ FIELDS = (
                "Auto is on. Leave blank if you don't have a NAS."),
 
     # ---- Remote streaming (Moonlight client) ----
+    Field("remote_page", "Show the Remote page", "bool", "remote",
+          hint="Adds a page for streaming from another PC."),
+    Field("remote_app_path", "Your own streaming app", "path", "remote",
+          hint="Another app to open from the Remote page, such as Parsec. "
+               "Blank uses Moonlight."),
     Field("moonlight_path", "Moonlight.exe", "path", "remote",
           hint="Path to Moonlight. Leave the default if you installed to "
                "Program Files; blank falls back to PATH and known locations."),
@@ -298,13 +302,13 @@ FIELDS = (
           choices=tuple(design_v3.SCENES),
           hint="A dithered black hole, or a galaxy drawn in characters. Both "
                "warm up while you record."),
-    Field("appearance_layout", "Page buttons", "choice", "appearance",
+    Field("appearance_layout", "Style", "choice", "appearance",
           choices=design_v3.LAYOUTS,
-          hint="Bar keeps them along the top. Orbit puts them round the black "
-               "hole on the Session page."),
+          hint="Picture fills the window with the game's art. Stones stands "
+               "everything on one floor. Orbit puts things round the hole."),
     Field("appearance_density", "Density", "choice", "appearance",
           choices=tuple(design_v3.DENSITIES),
-          hint="Padding and gaps only - the type scale does not move."),
+          hint="How much space sits between things. Text stays the same size."),
     Field("appearance_radius", "Corners", "choice", "appearance",
           choices=tuple(design_v3.RADII),
           hint="How round buttons, fields and rows are."),
@@ -334,6 +338,23 @@ FIELDS = (
 )
 
 BY_KEY = {field.key: field for field in FIELDS}
+
+# Set once or never. The view folds these under "Advanced" so a group opens on
+# the few settings people actually change.
+ADVANCED_KEYS = frozenset({
+    "obs_path", "reconnect_interval_seconds",
+    "poll_interval_seconds", "holdoff_same_game_seconds",
+    "same_game_reopen_cooldown_seconds",
+    "replay_hotkey_scancode", "replay_subfolder", "replay_udp_port",
+    "replay_arm_with_monitoring",
+    "toggle_hotkey_scancode",
+    "github_gamedata_repo", "github_gamedata_path", "shared_games_url",
+    "nas_offload_use_teracopy", "nas_offload_ssh_host", "nas_offload_unix_root",
+    "teracopy_path", "nas_offload_auto_lan", "nas_offload_root_lan",
+    "nas_offload_root_remote",
+    "disk_block_below_gb", "clip_cache_max_gb",
+    "moonlight_path", "moonlight_display_mode",
+})
 
 
 # The name a Settings field edits, and the scan code that actually binds.

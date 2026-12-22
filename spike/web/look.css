@@ -1,0 +1,215 @@
+/* Nebula v10 look: the shared stylesheet for window.Look.
+ * Ported from the design's page.css; every selector is scoped under .look.
+ * Votes, the outer voting page and the device frame are left out, and the
+ * fixed 1264x769 sizes become inset:0 so any window size works (#look
+ * carries CSS zoom:k from look-core.js). Colours come from the token set
+ * (--p0..--p4, --ink, --ink2, --mute, --acc) or rgb()/rgba() of near-black. */
+
+/* --- base -------------------------------------------------------------------- */
+/* The design's own tokens live here; --acc bridges to the contract's name
+ * for the palette's brightest stop, which paint() sets per scene. */
+.look{
+  --disp:Bahnschrift,'DIN Alternate','Arial Narrow',sans-serif;
+  --ui:'Segoe UI Variable Text','Segoe UI',system-ui,sans-serif;
+  --ease:cubic-bezier(.32,.72,0,1);
+  --ink:#fff8f2;
+  --ink2:rgba(255,246,238,.8);
+  --mute:rgba(255,244,236,.64);
+  --line:rgba(255,244,236,.16);
+  --acc:var(--p4);
+  position:absolute;inset:0;z-index:5;overflow:hidden;
+  color:var(--ink);
+  font:400 14px/20px var(--ui);
+  user-select:none;
+  text-shadow:0 0 10px rgba(5,3,8,.85),0 1px 2px rgba(5,3,8,.8);
+}
+/* Above .veil and .chrome's content (z-index 1-3), below dialogs, toasts
+ * (z-index 12+), setup (15) and the palette (20/30). */
+.look *{box-sizing:border-box}
+.look button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:left;border-radius:4px}
+.look button:focus-visible,.look input:focus-visible,.look textarea:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
+
+.look .act,.look .clip small{text-shadow:none}
+.fi{display:block}.fi svg{width:100%;height:100%;display:block}
+.sdoor h3 small{display:block;font:400 13px/18px var(--ui);color:var(--mute);margin-top:4px}
+.sdoor.on h3 small{display:none}
+.look canvas{image-rendering:pixelated}
+
+/* --- art and ui layers --------------------------------------------------------- */
+#look-art,#look-ui{position:absolute;inset:0}
+#look-art{pointer-events:none}
+#look-art .pic{position:absolute;inset:0;opacity:0;transition:opacity .5s var(--ease);background-repeat:no-repeat;background-size:cover}
+#look-art .pic.on{opacity:1}
+#look-ui::before{content:"";position:absolute;inset:0 0 auto;height:112px;background:linear-gradient(rgba(6,4,9,.84),rgba(6,4,9,.5) 50%,transparent);pointer-events:none}
+#look-ui .page{position:absolute;inset:0}
+#look-ui .page.in{animation:pgin .5s var(--ease)}
+@keyframes pgin{from{opacity:0;transform:translateY(14px)}}
+
+.look .h1{font:300 40px/44px var(--disp);font-stretch:condensed}
+.look .mute{color:var(--mute)}.look .i2{color:var(--ink2)}
+.look .abs{position:absolute}
+
+/* --- buttons and links ---------------------------------------------------------- */
+.look .lnk{color:var(--ink2);padding:6px 0;transition:color .15s}
+.look .lnk:hover{color:var(--ink);text-decoration:underline;text-decoration-color:var(--p3);text-underline-offset:5px;text-decoration-thickness:2px}
+.look .act{padding:11px 20px;border-radius:6px;background:var(--p4);color:rgb(10,7,12);font-weight:600;transition:transform .15s,filter .15s}
+.look .act:hover{filter:brightness(1.08)}
+.look .act:active{transform:scale(.97)}
+/* A quiet text button beside the eclipse (the design had none of these). */
+.look .hq{color:var(--ink2);padding:8px 14px;border-radius:6px;transition:color .15s}
+.look .hq:hover{color:var(--ink)}
+
+/* --- title bar --------------------------------------------------------------------- */
+.look .top{position:absolute;left:0;right:0;top:0;height:64px;display:flex;align-items:center;padding:0 24px 0 40px;z-index:30}
+.look .top .mk{width:22px;height:22px;margin-right:40px}
+.look .top nav{display:flex;gap:28px}
+.look .top nav button{padding:10px 0;color:var(--mute);font-size:15px;transition:color .15s}
+.look .top nav button:hover{color:var(--ink)}
+.look .top nav button[aria-current]{color:var(--ink)}
+.look .top nav button[aria-current]::after{content:"";display:block;height:4px;margin:4px 0 -8px;background:repeating-conic-gradient(var(--p3) 0 25%,transparent 0 50%) 0 0/4px 4px}
+/* The picture direction floats its nav over a full-bleed backdrop, as designed. */
+.look.d-picture .top nav{position:absolute;left:44%;transform:translateX(-50%)}
+.look .top .r{margin-left:auto;display:flex;align-items:center;gap:24px}
+.look .top .r button{color:var(--ink2);padding:10px 0}
+.look .top .r button:hover{color:var(--ink)}
+.look .top .wc{width:24px;text-align:center!important;font-size:16px}
+/* The search button in the top bar (the design's titlebar had no equivalent). */
+.look .top .r button.wb{width:24px;text-align:center}
+.look .top .r button.wb svg{width:20px;height:20px;display:block;margin:0 auto}
+.look .rec{display:inline-flex;align-items:center;gap:8px;color:var(--ink2)}
+.look .rec::before{content:"";width:8px;height:8px;background:var(--p3)}
+
+/* --- orbit dock ---------------------------------------------------------------------- */
+.look .dock{position:absolute;left:50%;bottom:22px;transform:translateX(-50%);display:flex;gap:6px;z-index:30}
+.look .dock button{display:flex;align-items:center;height:44px;padding:0 10px;color:var(--ink2)}
+.look .dock svg{width:24px;height:24px;display:block}
+.look .dock span{max-width:0;overflow:hidden;white-space:nowrap;opacity:0;transition:max-width .35s var(--ease),opacity .25s,margin .35s var(--ease)}
+.look .dock:hover span,.look .dock:focus-within span,.look .dock button[aria-current] span{max-width:90px;opacity:1;margin-left:10px}
+.look .dock button[aria-current]{color:var(--ink)}
+.look .dock button[aria-current] span{text-decoration:underline;text-decoration-color:var(--p3);text-decoration-thickness:2px;text-underline-offset:6px}
+
+.look .tone1{fill:var(--p2)}.look .tone2{fill:var(--p2)}.look .tone3{fill:var(--p3)}.look .tone4{fill:var(--p4)}
+
+/* --- eclipse --------------------------------------------------------------------------- */
+.look .recbtn{display:inline-flex;align-items:center;gap:12px;padding:12px 22px 12px 18px;border-radius:6px;background:rgb(10,7,12,.72);box-shadow:inset 0 0 0 1px var(--line);font-weight:600;font-size:15px;transition:box-shadow .15s,transform .15s}
+.look .recbtn:hover,.look .recbtn:focus-visible{box-shadow:inset 0 0 0 1px var(--p3)}
+.look .recbtn:active{transform:scale(.97)}
+/* Record now: recbtn.js draws the hole and its light; the drawing spills past the
+ * button on every side and breaks up, so there is no edge. */
+.look .recbtn.hole{position:relative;width:224px;height:60px;padding:0 0 0 72px;background:none;box-shadow:none;font:400 24px/28px var(--disp);font-stretch:condensed;color:var(--ink);text-shadow:0 0 3px rgb(10,7,12),0 0 10px rgb(10,7,12)}
+.look .recbtn.hole canvas{position:absolute;left:-40px;top:-24px;width:320px;height:108px;image-rendering:pixelated;pointer-events:none}
+.look .recbtn.hole span{position:relative}
+.look .ecl{display:flex;align-items:center;gap:26px;font:300 28px/32px var(--disp);font-stretch:condensed;padding:12px 8px 12px 14px}
+.look .ecl i{position:relative;width:56px;height:56px;border-radius:50%;background:var(--p0);box-shadow:0 0 0 2px var(--p4),0 0 18px 2px color-mix(in srgb,var(--p3) 55%,transparent);flex:none}
+.look .ecl i::before,.look .ecl i::after{content:"";position:absolute}
+.look .ecl i::before{inset:-12px;border-radius:50%;background:repeating-conic-gradient(var(--p3) 0 25%,transparent 0 50%) 0 0/4px 4px;mask:radial-gradient(circle,transparent 31px,#000 32px,transparent 40px);clip-path:inset(0 0 52% 0);transition:clip-path .3s var(--ease)}
+.look .ecl:hover i::before,.look .ecl:focus-visible i::before{clip-path:inset(0)}
+.look .ecl.stop i::after{inset:20px;background:var(--p3)}
+
+/* --- light from the scene falls on anything marked lit ---------------------------------- */
+.look .lit{position:relative;overflow:hidden}
+.look .lit::after{content:"";position:absolute;inset:0;pointer-events:none;border-radius:inherit;background:linear-gradient(var(--la,180deg),color-mix(in srgb,var(--p3) 62%,transparent),transparent 34%,rgba(4,2,6,.34));opacity:var(--li,.7);mix-blend-mode:screen;transition:opacity .6s}
+.look .lit::before{content:"";position:absolute;inset:0;z-index:2;pointer-events:none;border-radius:inherit;padding:1.5px;background:linear-gradient(var(--la,180deg),var(--p4),transparent 38%);mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0);opacity:var(--li,.7)}
+
+/* --- settings rows and switches ------------------------------------------------------------- */
+.look .pick{color:var(--p4);border-bottom:2px dotted var(--p3);border-radius:0!important}
+.look .pick:hover{border-bottom-style:solid}
+.look .sw{width:44px;height:24px;border-radius:4px;box-shadow:inset 0 0 0 1.5px var(--line);position:relative;flex:none;transition:background .2s}
+.look .sw::after{content:"";position:absolute;left:4px;top:4px;width:16px;height:16px;border-radius:2px;background:var(--mute);transition:transform .25s var(--ease),background .2s}
+.look .sw[aria-checked=true]{box-shadow:inset 0 0 0 1.5px var(--p3);background:repeating-conic-gradient(color-mix(in srgb,var(--p3) 60%,transparent) 0 25%,transparent 0 50%) 0 0/4px 4px}
+.look .sw[aria-checked=true]::after{transform:translateX(20px);background:var(--p4)}
+.look .row{display:flex;align-items:center;gap:16px;min-height:48px;border-bottom:1px solid var(--line)}
+.look .row:last-child{border-bottom:0}
+.look .row>span:first-child{margin-right:auto}
+.look .val{color:var(--p4);padding:8px 0}
+.look .val:hover{text-decoration:underline;text-underline-offset:4px}
+.look .opts{display:flex;flex-wrap:wrap;gap:4px 20px}
+.look .opts button{padding:6px 0;color:var(--mute);border-bottom:2px solid transparent;border-radius:0}
+.look .opts button:hover{color:var(--ink)}
+.look .opts button[aria-pressed=true]{color:var(--p4);border-color:var(--p3)}
+.look .scr{overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--p2) transparent}
+.look .scrx{overflow-x:auto;scrollbar-width:none}
+
+/* --- clip tile ------------------------------------------------------------------------------ */
+.look .clip{display:block;width:100%}
+.look .clip .im{display:block;aspect-ratio:16/9;border-radius:6px;background:rgb(21,16,26) center/cover;transition:transform .3s var(--ease)}
+.look .clip:hover .im{transform:scale(1.025)}
+.look .clip b{display:block;font-weight:500;margin-top:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.look .clip small{display:block;font-size:13px;line-height:18px;color:var(--mute);white-space:nowrap}
+
+/* --- stones: doors, names, stands ------------------------------------------------------------ */
+.look .flip{display:flex;gap:32px;align-items:baseline}
+.look .flip button{font:300 40px/48px var(--disp);font-stretch:condensed;color:var(--mute);transition:color .2s}
+.look .flip button:hover{color:var(--ink2)}
+.look .flip button[aria-pressed=true]{color:var(--ink)}
+.look .doors{position:absolute;left:40px;right:40px;bottom:56px;display:flex;align-items:flex-end;gap:8px}
+.look .door{flex:1 1 0;min-width:0;border-radius:4px 4px 0 0;background:rgb(18,13,22) no-repeat;position:relative;-webkit-box-reflect:below 2px linear-gradient(transparent 90%,rgba(0,0,0,.34));transition:flex-grow .55s var(--ease),min-width .55s var(--ease),filter .3s;filter:brightness(.62) saturate(.85)}
+.look .door.on{flex-grow:4.6;min-width:320px;filter:none}
+.look .door:hover{filter:none}
+.look .door .im{position:absolute;inset:0;border-radius:inherit;background-repeat:no-repeat}
+.look .door .sh{position:absolute;inset:0;background:linear-gradient(transparent 45%,rgba(6,3,8,.86));border-radius:inherit}
+.look .door .v{position:absolute;left:50%;bottom:20px;writing-mode:vertical-rl;transform:translateX(-50%) rotate(180deg);font:300 24px/28px var(--disp);font-stretch:condensed;white-space:nowrap;transition:opacity .2s}
+.look .door .o{position:absolute;left:24px;width:280px;bottom:20px;opacity:0;transition:opacity .15s}
+.look .door.on .o{opacity:1;transition:opacity .35s .2s}
+.look .door.on .v{opacity:0}
+.look .door .o b{display:block;font:300 44px/48px var(--disp);font-stretch:condensed}
+.look .names{display:flex;flex-direction:column}
+.look .names button{font:300 40px/54px var(--disp);font-stretch:condensed;color:var(--mute);text-align:left;transition:color .2s,transform .35s var(--ease);width:max-content}
+.look .names button:hover{color:var(--ink)}
+.look .names button[aria-pressed=true]{color:var(--ink);transform:translateX(16px)}
+.look .names small{font:400 14px var(--ui);color:var(--mute);margin-left:14px}
+.look .slab{position:absolute;border-radius:4px 4px 0 0;-webkit-box-reflect:below 2px linear-gradient(transparent 88%,rgba(0,0,0,.34));transition:width .6s var(--ease),height .6s var(--ease),left .6s var(--ease)}
+.look .slab .im{position:absolute;inset:0;background-repeat:no-repeat;border-radius:inherit;transition:background-position .6s var(--ease)}
+.look .sdoor{height:452px;background:linear-gradient(rgba(20,13,24,.74),rgba(12,8,16,.9))!important;filter:none!important}
+.look .sdoor .fact{position:absolute;left:0;right:0;top:36px;display:flex;justify-content:center;transition:transform .4s var(--ease)}
+.look .sdoor h3{position:absolute;left:0;right:0;bottom:20px;margin:0;text-align:center;font:300 24px/28px var(--disp);font-stretch:condensed}
+.look .sdoor.on{flex-grow:3.4!important}
+.look .sdoor .set{display:none}
+.look .sdoor.on .set{display:block;position:absolute;left:28px;right:28px;top:152px;animation:pgin .45s .1s var(--ease) both}
+.look .sdoor.on h3{text-align:left;left:28px;bottom:auto;top:104px;font-size:32px}
+.look .sdoor.on .fact{justify-content:flex-start;left:24px;top:20px}
+.look .sdoor .fill{position:absolute;left:0;right:0;bottom:0;background:repeating-conic-gradient(var(--p2) 0 25%,transparent 0 50%) 0 0/6px 6px;mask:linear-gradient(transparent,#000 40%)}
+.look .sdoor.on .fill{opacity:.5}
+.look .floor{position:absolute;left:0;right:0;bottom:55px;height:1px;background:linear-gradient(90deg,transparent,color-mix(in srgb,var(--p3) 60%,transparent) 30% 70%,transparent)}
+
+/* --- picture: strip and tiles ------------------------------------------------------------------- */
+.look .strip{position:absolute;left:40px;right:0;bottom:32px;height:176px;overflow:hidden}
+.look .strip .in{display:flex;align-items:flex-end;gap:12px;height:176px;transition:transform .5s var(--ease)}
+.look .tile{flex:none;width:148px;height:84px;border-radius:6px;background-size:cover;filter:brightness(.72);transition:width .45s var(--ease),height .45s var(--ease),filter .3s;position:relative}
+.look .tile.on{width:264px;height:149px;filter:none}
+.look .tile:hover{filter:none}
+.look .big{font:300 88px/88px var(--disp);font-stretch:condensed;letter-spacing:-.01em}
+.look .sent{font:300 44px/60px var(--disp);font-stretch:condensed;text-wrap:balance}
+.look .sent button{font:inherit;display:inline;line-height:52px}
+.look .gt{flex:none;width:150px;padding:14px 0 0;border-top:2px solid var(--line);border-radius:0;color:var(--mute);transition:color .2s,border-color .2s}
+.look .gt b{display:block;font:300 24px/28px var(--disp);font-stretch:condensed;color:inherit}
+.look .gt:hover{color:var(--ink)}
+.look .gt[aria-pressed=true]{color:var(--ink);border-color:var(--p3)}
+
+/* --- orbit: ring, cards and tokens ---------------------------------------------------------------- */
+.look .ring{position:absolute;inset:0;touch-action:none}
+.look .card{position:absolute;left:0;top:0;border-radius:6px;background-size:cover;background-repeat:no-repeat;will-change:transform}
+.look .open3{position:absolute;border-radius:6px;transform-origin:50% 100%;animation:rise .8s var(--ease) both}
+@keyframes rise{from{transform:perspective(900px) rotateX(78deg) scale(.6);opacity:0}}
+.look .orbit{position:absolute;border:2px dotted color-mix(in srgb,var(--p3) 80%,transparent);border-radius:50%;pointer-events:none}
+.look .orbit.hot{border-color:var(--p4)}
+.look .olab{position:absolute;transform:translate(-50%,-50%);padding:0 10px;font-size:14px;color:var(--ink2);background:radial-gradient(closest-side,rgba(6,4,8,.9),transparent);white-space:nowrap}
+.look .tok{position:absolute;left:0;top:0;width:128px;height:74px;border-radius:5px;background-size:cover;cursor:grab;transition:transform .7s var(--ease)}
+.look .tok.drag{transition:none;cursor:grabbing;z-index:9}
+.look .tok.on{outline:2px solid var(--p4);outline-offset:3px}
+.look .arc{position:absolute;transform:translateY(-50%);font:300 26px/32px var(--disp);font-stretch:condensed;color:var(--mute);white-space:nowrap;transition:color .2s,font-size .3s var(--ease)}
+.look .arc:hover{color:var(--ink)}
+.look .arc[aria-pressed=true]{color:var(--ink);font-size:44px}
+
+/* --- the OBS view ----------------------------------------------------------------------------------- */
+.look .view{position:absolute;z-index:20;width:696px;height:392px;border-radius:6px;transform-origin:50% 100%;animation:rise .8s var(--ease) both;background:rgb(11,8,14);box-shadow:0 24px 80px rgba(0,0,0,.6)}
+.look .view canvas{position:absolute;inset:0;width:100%;height:100%;border-radius:6px}
+/* The sentence while no picture has arrived (the design had none of these). */
+.look .view .ve{position:absolute;inset:0;display:grid;place-items:center;padding:32px;text-align:center;font:300 24px/30px var(--disp);font-stretch:condensed;color:var(--mute)}
+
+.look .sent button.pick{color:var(--p4);text-decoration:underline dotted 2px;text-decoration-color:var(--p2);text-underline-offset:9px}
+.look .sent button.pick:hover{text-decoration-style:solid}
+
+@media (prefers-reduced-motion:reduce){.look,.look *{animation:none!important;transition:none!important}}
+#look-fetch{position:absolute;right:16px;top:48px;z-index:30;padding:8px 14px;border-radius:6px;background:rgba(6,3,8,.88);color:var(--ink);font:400 13px/18px var(--ui,inherit)}
+#look-fetch[hidden]{display:none}

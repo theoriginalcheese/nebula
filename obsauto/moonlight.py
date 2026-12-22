@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import glob
 import os
+import socket
 import re
 import shutil
 import subprocess
@@ -218,6 +219,30 @@ def _hidden_startupinfo():
         return info
     except (AttributeError, OSError):
         return None
+
+
+_STREAM_PORT = 47989       # where Sunshine (and GameStream) answers
+_STREAM_CHECK_S = 30.0
+_stream_check = {"at": 0.0, "asked": (), "found": frozenset()}
+
+
+def streamable(ips):
+    """The addresses that answer as a streaming host. Checked twice a minute."""
+    from concurrent.futures import ThreadPoolExecutor
+    asked, now = tuple(sorted(ips)), time.monotonic()
+    if asked != _stream_check["asked"] or now - _stream_check["at"] >= _STREAM_CHECK_S:
+        def answers(ip):
+            try:
+                with socket.create_connection((ip, _STREAM_PORT), timeout=1.0):
+                    return True
+            except OSError:
+                return False
+        found = frozenset()
+        if asked:
+            with ThreadPoolExecutor(min(16, len(asked))) as pool:
+                found = frozenset(ip for ip, ok in zip(asked, pool.map(answers, asked)) if ok)
+        _stream_check.update(at=now, asked=asked, found=found)
+    return _stream_check["found"]
 
 
 def quit_host_app(host, configured_path=""):

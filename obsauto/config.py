@@ -145,6 +145,10 @@ DEFAULTS = {
     # ---- Moonlight remote play (client) ----
     # Nebula launches Moonlight's CLI; it does not embed the stream. Blank
     # host disables Connect. App is usually "Desktop" for a full session.
+    # The Remote page is off until someone wants it. remote_app_path swaps
+    # Moonlight for another streaming app (Parsec, Steam Link and so on).
+    "remote_page": False,
+    "remote_app_path": "",
     "moonlight_path": "C:/Program Files/Moonlight Game Streaming/Moonlight.exe",
     "moonlight_host": "",
     "moonlight_app": "Desktop",
@@ -188,7 +192,11 @@ def load_config():
     if os.path.exists(CONFIG_FILE):
         try:
             with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-                config.update(json.load(f))
+                saved = json.load(f)
+            config.update(saved)
+            # Someone who already streams keeps the page they were using.
+            if "remote_page" not in saved:
+                config["remote_page"] = bool(str(saved.get("moonlight_host") or "").strip())
         except (OSError, json.JSONDecodeError) as exc:
             # Corrupt or unreadable: defaults win, but never silently. A
             # bare `pass` here meant every setting could vanish without a

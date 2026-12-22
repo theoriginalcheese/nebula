@@ -1,11 +1,12 @@
 <!DOCTYPE html>
-<html lang="en" data-scene="hole" data-layout="bar" data-page="dashboard">
+<html lang="en" data-scene="hole" data-layout="picture" data-page="dashboard">
 <head>
 <meta charset="utf-8">
 <title>Nebula</title>
 <link rel="stylesheet" href="tokens.css">
 <link rel="stylesheet" href="app.css">
 <link rel="stylesheet" href="window.css">
+<link rel="stylesheet" href="look.css">
 </head>
 <body>
 
@@ -66,7 +67,6 @@
                 </div>
                 <p class="hint" id="hero-hint"></p>
                 <div class="hero-actions" id="hero-actions"></div>
-                <p class="facts is-hidden" id="hero-facts"><span id="hero-size"></span><span id="hero-bitrate"></span></p>
               </section>
 
               <!-- OBS view. A real still from OBS or a sentence, never a drawing. -->
@@ -90,142 +90,57 @@
               </section>
             </div>
 
-            <!-- 2b Clips -->
+            <!-- 2b Clips: today on one line, then the pictures. -->
             <div class="pane-body" data-pane="clips" id="pane-clips" hidden>
-              <section class="card">
-                <div class="card-core">
-                  <div class="card-head">
-                    <h2 class="section-title">Tonight</h2>
-                    <span class="card-meta" id="ribbon-meta"></span>
-                  </div>
-                  <div class="ribbon" id="ribbon"></div>
-                  <div class="ribbon-axis" id="ribbon-axis"></div>
-                  <div class="ribbon-legend" id="ribbon-legend" hidden></div>
-                  <div class="tiles" id="tiles"></div>
-                </div>
+              <section class="today" aria-label="Recorded today">
+                <p class="today-line" id="ribbon-meta"></p>
+                <div class="ribbon" id="ribbon"></div>
+                <div class="ribbon-axis" id="ribbon-axis"></div>
               </section>
-              <section class="card grow clips-main">
-                <div class="card-core clips-layout">
-                  <aside class="clips-sidebar">
-                    <div class="card-head clips-side-head">
-                      <h2 class="section-title">By game</h2>
-                    </div>
-                    <div class="clips-games" id="clip-games"></div>
-                    <div class="forecast" id="forecast">
-                      <div class="forecast-line" id="fc-days">—</div>
-                      <div class="forecast-meta" id="fc-rate"></div>
-                      <div class="meter"><span id="fc-meter"></span></div>
-                    </div>
-                    <button class="pill ghost no-drag clips-reveal-root" id="btn-reveal-root" type="button">Open recordings folder</button>
-                  </aside>
-                  <div class="clips-table-wrap">
-                    <div class="clips-table-head">
-                      <span>Clip</span>
-                      <span>Length</span>
-                      <span>Size</span>
-                      <span>Recorded</span>
-                      <span>Actions</span>
-                    </div>
-                    <div class="rows clips-rows" id="rows"></div>
-                    <div class="clips-foot" id="clips-foot"></div>
-                  </div>
-                </div>
-              </section>
+              <div class="wall" id="rows"></div>
+              <footer class="clips-foot">
+                <span id="fc-days"></span><span id="fc-rate"></span>
+                <button class="text-btn no-drag" id="btn-reveal-root" type="button">Open recordings folder</button>
+              </footer>
             </div>
 
-            <!-- 2d Games -->
+            <!-- 2d Games: a list, and the one you picked. -->
             <div class="pane-body" data-pane="games" id="pane-games" hidden>
-              <section class="card" id="pending-card">
-                <div class="card-core pending-core" id="pending-core"></div>
-              </section>
-              <div class="games-cols">
-                <section class="card grow">
-                  <div class="card-core">
-                    <div class="card-head">
-                      <h2 class="section-title" id="games-head">Games</h2>
-                    </div>
-                    <div class="glist" id="games-list"></div>
-                    <div class="list-foot" id="games-foot"></div>
-                  </div>
-                </section>
-                <section class="card grow profile-panel" id="profile-panel">
-                  <div class="card-core">
-                    <div class="card-head">
-                      <h2 class="section-title">Profile</h2>
-                      <span class="card-meta" id="profile-meta"></span>
-                    </div>
-                    <div class="profile-body" id="profile-body">
-                      <div class="empty profile-empty">Select a game to edit its encoder profile.</div>
-                    </div>
-                  </div>
-                </section>
-                <section class="card grow">
-                  <div class="card-core">
-                    <div class="card-head">
-                      <h2 class="section-title" id="nongames-head">Not games</h2>
-                    </div>
-                    <div class="glist" id="nongames-list"></div>
-                    <div class="list-foot" id="nongames-foot"></div>
-                  </div>
-                </section>
+              <section class="pending" id="pending-core" hidden></section>
+              <div class="split">
+                <aside class="side">
+                  <div class="seg no-drag" id="games-tab" role="group" aria-label="Which list"></div>
+                  <div class="glist" id="games-list"></div>
+                </aside>
+                <section class="detail" id="profile-body" aria-label="Selected game"></section>
               </div>
             </div>
 
-            <!-- Remote streaming — Moonlight + Tailscale -->
+            <!-- Remote streaming: Moonlight + Tailscale -->
             <div class="pane-body" data-pane="remote" id="pane-remote" hidden>
-              <p class="remote-blurb" id="remote-blurb"></p>
-              <div class="remote-grid">
-                <section class="card remote-card remote-card--moon">
-                  <div class="card-core">
-                    <div class="remote-card-head">
-                      <span class="remote-dot" id="moon-dot" data-state="unknown"></span>
-                      <h2 class="section-title">Moonlight</h2>
-                      <span class="remote-ver" id="moon-ver" hidden></span>
-                    </div>
-                    <div class="moon-stage">
-                      <div class="moon-orb" id="moon-orb" data-state="unknown" aria-hidden="true">
-                        <span class="moon-orb-ring"></span>
-                        <span class="moon-orb-core"></span>
-                      </div>
-                      <div class="moon-copy">
-                        <div class="remote-status" id="moon-status">—</div>
-                        <div class="remote-detail" id="moon-detail"></div>
-                        <div class="remote-note" id="moon-note" hidden></div>
-                      </div>
-                    </div>
-                    <div class="moon-host" id="moon-host" hidden>
-                      <span class="moon-host-k">Last host</span>
-                      <span class="moon-host-name" id="moon-host-name"></span>
-                      <span class="moon-host-addr" id="moon-host-addr"></span>
-                    </div>
-                    <div class="remote-target" id="moon-target" hidden></div>
-                    <div class="remote-actions" id="moon-actions">
-                      <button class="pill primary no-drag" id="btn-moon-connect" type="button" disabled>Connect</button>
-                      <button class="pill ghost no-drag" id="btn-moon-disconnect" type="button" disabled>Disconnect</button>
-                      <button class="pill ghost no-drag" id="btn-moon-open" type="button" disabled>Open Moonlight</button>
-                    </div>
-                    <div class="remote-action-msg" id="moon-action-msg" hidden></div>
+              <div class="column">
+                <section class="stream" id="moon" data-state="unknown">
+                  <i class="stream-dot" aria-hidden="true"></i>
+                  <h2 class="stream-title" id="moon-status">—</h2>
+                  <p class="stream-detail" id="moon-detail"></p>
+                  <div class="remote-actions" id="moon-actions">
+                    <button class="pill primary no-drag" id="btn-moon-connect" type="button" hidden>Connect</button>
+                    <button class="pill no-drag" id="btn-moon-disconnect" type="button" hidden>Disconnect</button>
+                    <button class="text-btn no-drag" id="btn-moon-open" type="button" hidden>Open Moonlight</button>
+                    <button class="text-btn no-drag" id="btn-moon-setup" type="button">Streaming settings</button>
                   </div>
+                  <p class="remote-action-msg" id="moon-action-msg" hidden></p>
                 </section>
-                <section class="card remote-card">
-                  <div class="card-core">
-                    <div class="remote-card-head">
-                      <span class="remote-dot" id="tail-dot" data-state="unknown"></span>
-                      <h2 class="section-title">Tailscale</h2>
-                    </div>
-                    <div class="remote-status" id="tail-status">—</div>
-                    <div class="remote-detail" id="tail-detail"></div>
-                    <div class="remote-meta" id="tail-meta" hidden></div>
-                    <ul class="remote-peers" id="tail-peers" hidden></ul>
+                <section class="devices">
+                  <div class="devices-head">
+                    <h2 class="section-title">Devices</h2>
+                    <span class="quiet-text" id="tail-status"></span>
                   </div>
+                  <ul class="remote-peers" id="tail-peers"></ul>
+                  <p class="quiet-text" id="tail-offline" hidden></p>
                 </section>
+                <p class="quiet-text" id="remote-offload" hidden></p>
               </div>
-              <section class="card remote-foot-card" id="remote-offload-card" hidden>
-                <div class="card-core">
-                  <h2 class="section-title">NAS offload</h2>
-                  <div class="remote-detail" id="remote-offload"></div>
-                </div>
-              </section>
             </div>
 
             <!-- 2e Macropad — honest empty -->
@@ -239,30 +154,20 @@
               </section>
             </div>
 
-            <!-- 2c Settings -->
+            <!-- 2c Settings: one group at a time, one setting to a line. -->
             <div class="pane-body" data-pane="settings" id="pane-settings" hidden>
-              <div class="settings-layout">
-                <aside class="settings-nav">
-                  <div class="settings-nav-list" id="settings-nav"></div>
-                  <div class="settings-nav-list settings-more">
-                    <button class="settings-more-btn no-drag" data-pane="activity" type="button">Activity log</button>
-                    <button class="settings-more-btn no-drag" data-pane="macropad" type="button">Macropad</button>
-                  </div>
-                  <div class="card settings-file">
-                    <div class="card-core">
-                      <h2 class="section-title">Config file</h2>
-                      <div class="cfg-path" id="cfg-path"></div>
-                      <button class="chip-btn no-drag" id="btn-reveal-cfg">Show file</button>
-                      <span class="build" id="build-badge" title=""></span>
-                    </div>
-                  </div>
+              <div class="split">
+                <aside class="side">
+                  <nav class="settings-nav" id="settings-nav" aria-label="Settings groups"></nav>
                 </aside>
-                <section class="card grow settings-main">
-                  <div class="card-core" id="settings-host">
-                    <div class="settings-blurb" id="settings-blurb"></div>
-                    <div class="settings-fields" id="settings-fields"></div>
-                    <div class="settings-footer" id="settings-footer"></div>
-                  </div>
+                <section class="settings-main">
+                  <header class="settings-head">
+                    <h1 class="pane-title" id="settings-title"></h1>
+                    <span class="settings-saved" id="settings-saved"></span>
+                    <p class="settings-blurb" id="settings-blurb"></p>
+                  </header>
+                  <div class="settings-footer" id="settings-footer"></div>
+                  <div class="settings-fields" id="settings-fields"></div>
                 </section>
               </div>
             </div>
@@ -342,6 +247,12 @@
 <script src="scene.js"></script>
 <script src="icons.js"></script>
 <script src="session.js"></script>
+<script src="look-data.js"></script>
+<script src="recbtn.js"></script>
+<script src="look-core.js"></script>
+<script src="look-stones.js"></script>
+<script src="look-picture.js"></script>
+<script src="look-orbit.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

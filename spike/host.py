@@ -635,7 +635,6 @@ class NebulaHost:
         with self._state_lock:
             live = self._preview_live
             visible = bool(self._visible)
-            scene = self._scene_name or ""
             last = float(self._preview_last_fetch or 0.0)
         if not live:
             return
@@ -649,13 +648,12 @@ class NebulaHost:
         if (now - last) < every:
             return
         try:
-            if not scene:
-                scene = self.obs.get_current_program_scene() or ""
-                if scene:
-                    with self._state_lock:
-                        self._scene_name = scene
+            # Asked every time: OBS changes scene by itself (idle to recording).
+            scene = self.obs.get_current_program_scene() or ""
             if not scene:
                 return
+            with self._state_lock:
+                self._scene_name = scene
             uri = self.obs.get_source_screenshot(
                 scene,
                 image_width=self._PREVIEW_W,

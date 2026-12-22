@@ -12,6 +12,7 @@ let heroClock = "";
 function startSession() {
   paintIcons(document);
   NebScene.mount($("scene"));
+  if (window.Look) Look.mount();
   placeOnScene();
   addEventListener("resize", placeOnScene);
   reducedMotion.addEventListener("change", syncScene);
@@ -37,13 +38,19 @@ function syncScene() {
   else if (root.contains("quiet") || root.contains("moving") || reducedMotion.matches) mode = "still";
   else if (mode === "full" && currentPane !== "dashboard") mode = "slow";
   NebScene.setMode(mode);
+  // A look places the scene itself; the older pages only need it out of the way.
+  if (!lookShown()) {
+    NebScene.setTint(null);
+    NebScene.setPose("page");
+  }
+  placeOnScene();
   syncObsView();
 }
 
 function applyScene(a) {
   const root = document.documentElement;
   const scene = a.scene === "galaxy" ? "galaxy" : "hole";
-  const layout = a.layout === "orbit" ? "orbit" : "bar";
+  const layout = ["stones", "orbit"].includes(a.layout) ? a.layout : "picture";
   sceneMotion = { subtle: "slow", off: "still" }[a.motion] || "full";
   if (root.dataset.scene !== scene || root.dataset.layout !== layout) {
     root.dataset.scene = scene;
@@ -51,12 +58,63 @@ function applyScene(a) {
     heroClock = "";
   }
   NebScene.setKind(scene);
+  if (window.Look) Look.applyStyle(layout);
   placeOnScene();
   syncScene();
 }
 
+/* The five pages are drawn by a look. "Classic" is the plain page behind each
+   one, with search, renaming and every setting. */
+const LOOK_PAGES = { dashboard: "session", clips: "clips", games: "games", remote: "remote", settings: "settings" };
+let classicPage = false;
+
+function lookShown() {
+  return !!window.Look && !classicPage && currentPane in LOOK_PAGES;
+}
+
 function paneShown() {
+  const shown = lookShown();
+  document.documentElement.classList.toggle("has-look", shown);
+  if (window.Look) {
+    Look.visible(shown);
+    if (shown) Look.showPage(LOOK_PAGES[currentPane]);
+  }
   syncScene();
+}
+
+/* Feed the look: the snapshot, then clip rows and pictures only when they changed. */
+let lookClips = "", lookArt = "";
+const artHeld = {}, artMap = {};
+/* A picture is used in several places; a short link to one copy keeps the page light. */
+function blobUrl(dataUrl) {
+  const [head, body] = dataUrl.split(","), raw = atob(body);
+  const bytes = Uint8Array.from(raw, (c) => c.charCodeAt(0));
+  return URL.createObjectURL(new Blob([bytes], { type: head.slice(5, head.indexOf(";")) }));
+}
+function feedLook(d) {
+  if (!window.Look) return;
+  const panel = d.clips_panel || {}, rev = panel.revision + ":" + panel.thumbs_revision;
+  if (rev !== lookClips && !clipsRowsPending) {
+    lookClips = rev;
+    loadClipRows(() => Look.setRows(fullClipsPanel));
+  }
+  // New pictures, a new game or a new clip: any of them can mean art to fetch.
+  const g = d.games || {}, art = [g.art_rev || 0, (g.games || []).length, rev].join();
+  if (art !== lookArt && typeof window.pywebview.api.game_art === "function") {
+    lookArt = art;
+    window.pywebview.api.game_art(artHeld)
+      .then((fresh) => {
+        for (const [name, art] of Object.entries(fresh)) {
+          artHeld[name] = art.version;
+          if (artMap[name]) URL.revokeObjectURL(artMap[name].url);
+          art.url = blobUrl(art.url);
+        }
+        LookData.setArt(Object.assign(artMap, fresh));
+        Look.update(lastSnapshot);
+      })
+      .catch((e) => fail("art", e));
+  }
+  Look.update(d);
 }
 
 /* --- the cluster ------------------------------------------------------- */
@@ -70,7 +128,11 @@ function renderHero(d) {
   document.documentElement.toggleAttribute("data-rec", recording);
   NebScene.setRecording(recording, elapsedSeconds(h.elapsed));
 
-  $("hero-eyebrow").textContent = h.eyebrow;
+  // The state and the size share a line, and neither repeats the title.
+  const size = (h.show_readouts && h.size) || "";
+  const state = h.eyebrow.startsWith(h.title) ? h.eyebrow.slice(h.title.length).replace(/^, ?/, "") : h.eyebrow;
+  const line = [state, size].filter(Boolean).join(", ");
+  $("hero-eyebrow").textContent = line.charAt(0).toUpperCase() + line.slice(1);
   $("hero-title").textContent = h.title;
   $("hero-source").textContent = h.source || "";
   $("hero-hint").textContent = h.hint || "";
@@ -78,9 +140,6 @@ function renderHero(d) {
 
   const showClock = !!(h.show_readouts && h.elapsed);
   $("hero-readouts").classList.toggle("is-hidden", !showClock);
-  $("hero-facts").classList.toggle("is-hidden", !h.show_readouts);
-  $("hero-size").textContent = (h.show_readouts && h.size) || "";
-  $("hero-bitrate").textContent = (h.show_readouts && h.bitrate) || "";
   if (showClock) {
     // Hours only once there are some.
     const text = h.elapsed.replace(/^00:(?=\d\d:)/, "");
@@ -101,7 +160,7 @@ function renderHero(d) {
       data-hero-action="${esc(label)}">${i ? "" : `<i aria-hidden="true"></i>`}<span>${esc(label)}</span></button>`).join(""));
 
   $("preview-info").textContent = h.scene ? `Scene: ${h.scene}` : "";
-  $("preview-video").textContent = h.video || "";
+  $("preview-video").textContent = [h.video, h.show_readouts && h.bitrate].filter(Boolean).join(", ");
   $("view-empty").textContent = h.state === "disconnected"
     ? "OBS isn't connected, so there is no picture yet."
     : "Waiting for a picture from OBS.";
@@ -112,6 +171,12 @@ function renderHero(d) {
 const obsView = { open: false, live: false, seq: 0, run: 0 };
 
 function toggleObsView() {
+  if (window.Look) {
+    // The picture lives in the look, so a full page hands over to it.
+    if (!lookShown()) showPane("dashboard");
+    Look.toggleView();
+    return;
+  }
   // From any other page the button means "show me", never "hide it".
   const open = currentPane === "dashboard" ? !obsView.open : true;
   if (currentPane !== "dashboard") showPane("dashboard");
@@ -119,6 +184,7 @@ function toggleObsView() {
   obsView.open = open;
   $("btn-view").setAttribute("aria-pressed", String(open));
   document.documentElement.toggleAttribute("data-view", open);
+  syncScene();
   const view = $("view");
   clearTimeout(obsView.closing);
   if (open) {
@@ -129,7 +195,6 @@ function toggleObsView() {
     view.classList.remove("is-up");
     obsView.closing = setTimeout(() => { view.hidden = true; clearStill(); }, 2 * cssNum("--pane-change-ms", 260));
   }
-  syncObsView();
 }
 
 /* The host only asks OBS for pictures while somebody can see them. */
@@ -144,6 +209,7 @@ function syncObsView() {
 }
 
 function clearStill() {
+  if (window.Look) Look.still("");
   obsView.seq = 0;
   obsView.run++;
   const img = $("preview-still");
@@ -169,6 +235,8 @@ async function applyPreviewStill(h) {
   const current = (lastSnapshot && lastSnapshot.hero && lastSnapshot.hero.preview_seq) || 0;
   if (current !== seq || !obsView.live) return;
   obsView.seq = seq;
+  if (window.Look) Look.still(uri);
+  if (lookShown()) return;
   const screen = $("hero-preview");
   let img = $("preview-still");
   const first = !img;

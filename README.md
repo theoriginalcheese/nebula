@@ -6,7 +6,7 @@ Nebula is a Windows tray app that notices when you start a game, tells **OBS** t
 over obs-websocket v5, and files the clip into a folder named after the game. You never have
 to remember to press record. It pauses when you go idle and stops when you quit the game.
 
-- Current source version: **4.2.5** (`obsauto/version.py`).
+- Current source version: **4.3.0** (`obsauto/version.py`).
 - Latest download: [releases/latest](https://github.com/theoriginalcheese/nebula/releases/latest).
 - Windows 10 or 11. The window is HTML in a WebView2 control, which Windows 11 and any recent
   Edge already include.
@@ -134,9 +134,18 @@ and `obsauto/mic_policy.py` if yours differs.
 
 ## The window
 
-Page tabs sit along the top of the titlebar: **Session, Clips, Games, Remote and
-Settings**. In the orbit layout those same pages move out onto the ring around the
-scene, so no page is ever offered twice.
+Page tabs sit along the top of the titlebar: **Session, Clips, Games and Settings**,
+plus an optional **Remote** page. In the "In orbit" style they are a row of icons along the bottom instead,
+so no page is ever offered twice.
+
+The window has three styles, switched live under Settings: **Full picture**, **Standing
+stones** and **In orbit**. All three show the same data. Each page links to a full page
+(*Search and manage*, *All apps*, *All settings*, *Details*) for everything else.
+
+Each game gets a picture by itself: your own file first, then Steam's files on this PC,
+HoYoverse, osu!, the Steam store, the Microsoft and Nintendo stores, and last the best frame from its clips. Only the game's name or
+Steam id is sent. You only see your own games: ones installed through Steam, ones you have
+played or added, and ones with clips. `obsauto/game_art.py` keeps the results next to the config.
 
 - **Session.** A status card reads *Idle — watching*, *Recording*, *Paused*, *Monitoring
   paused* or *OBS disconnected*. While recording or paused it shows elapsed time, file size
@@ -149,7 +158,7 @@ scene, so no page is ever offered twice.
   the window's minimise and close buttons both just hide it.
 - **Appearance.** The background scene (black hole or galaxy), density, corner radius and
   motion are under Settings → Appearance. `appearance_scene` picks the scene and
-  `appearance_layout` picks bar or orbit; they replace the old accent, glass, glow, stars,
+  `appearance_layout` picks picture, stones or orbit; they replace the old accent, glass, glow, stars,
   chrome and orbit keys.
 - **Macropad** stays empty on purpose. There is no device layer yet, and Nebula doesn't draw
   a device that isn't there.

@@ -19,6 +19,7 @@
   const STAR = RAMP.length;           // the four-point star, last in the atlas
   const GLYPH_FONT = '600 12px "Cascadia Mono", Consolas, monospace';
   const FPS = { full: 22, slow: 12 };
+  const GLIDE_MS = 900;
 
   const VERT = `#version 300 es
 void main() {
@@ -131,6 +132,20 @@ void main() {
     return out;
   }
 
+  /* A game's own colour, as a ramp the scene can wear. Eased, never cut. */
+  let tint = null, worn = null, wornKind = "", dts = 0;
+  function tintRamp(c, n) {
+    const m = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t), k = (t) => c.map((v) => v * t), w = [255, 250, 244];
+    return n === 5 ? [[7, 5, 9], k(0.13), k(0.42), c, m(c, w, 0.72)] : [[6, 5, 11], k(0.78), m(c, w, 0.3), m(c, w, 0.86)];
+  }
+  function wear(pal) {
+    const to = tint ? tintRamp(tint, pal.idle.length).flat().map((v) => v / 255) : blendStops(pal, warm);
+    if (!worn || wornKind !== kind || mode === "still") { worn = to; wornKind = kind; return worn; }
+    const e = 1 - Math.exp(-dts * 4);
+    worn = worn.map((v, i) => v + (to[i] - v) * e);
+    return worn;
+  }
+
   /* --- the galaxy's stars, once ------------------------------------------ */
   function makeStars() {
     const r = rng(42), gauss = () => {
@@ -198,9 +213,39 @@ void main() {
 
   /* Where the scene's centre sits, in CSS pixels. The layout reads this too,
    * so the picture and the orbit menu can never drift off the hole. */
-  function place(w = innerWidth, h = innerHeight) {
-    const r = clamp(Math.min(w * 0.0595, h * 0.094), 60, 120);
-    return kind === "hole" ? { x: w * 0.75, y: h * 0.30, r } : { x: w * 0.74, y: h * 0.36, r };
+  /* Where the hole (or the galaxy) sits, as shares of the window. "home" is the
+   * Session page, "aside" makes room for the OBS view, and "page" is mostly out
+   * of the top right corner so rows of text have a quiet ground. */
+  const POSES = {
+    home:  { x: 0.55, y: 0.41, rw: 0.088, rh: 0.142, min: 80, max: 190 },
+    aside: { x: 0.75, y: 0.30, rw: 0.060, rh: 0.094, min: 60, max: 120 },
+    page:  { x: 0.90, y: -0.34, rw: 0.100, rh: 0.164, min: 90, max: 200 },
+  };
+  let pose = POSES.home, from = null, glideStart = 0;
+  function at(p) {
+    if (p.pr) return { x: p.px, y: p.py, r: p.pr };
+    const w = innerWidth, h = innerHeight;
+    return { x: w * p.x, y: h * p.y, r: clamp(Math.min(w * p.rw, h * p.rh), p.min, p.max) };
+  }
+  const place = () => at(pose);       // where it is going, which is what CSS needs
+  function placeNow() {
+    const to = place();
+    if (!from) return to;
+    const t = Math.min(1, (performance.now() - glideStart) / GLIDE_MS);
+    if (t >= 1) { from = null; return to; }
+    const e = 1 - Math.pow(1 - t, 4);
+    return { x: from.x + (to.x - from.x) * e, y: from.y + (to.y - from.y) * e, r: from.r + (to.r - from.r) * e };
+  }
+  /* A named pose, or a spot in window pixels: { px, py, pr }. */
+  function setPose(to) {
+    const next = typeof to === "string" ? POSES[to] || POSES.home : to;
+    if (next === pose || (next.pr && next.px === pose.px && next.py === pose.py && next.pr === pose.pr)) return;
+    const start = placeNow();
+    pose = next;
+    // A held frame never glides: it is redrawn once, already there.
+    from = mode === "full" || mode === "slow" ? start : null;
+    glideStart = performance.now();
+    redraw();
   }
 
   function resize(scale) {
@@ -219,7 +264,7 @@ void main() {
 
   function drawHole() {
     resize(0.5);
-    const at = place(), u = hole.u;
+    const at = placeNow(), u = hole.u;
     gl.useProgram(hole.p);
     gl.uniform2f(u.uSize, canvas.width, canvas.height);
     gl.uniform2f(u.uCentre, Math.round(at.x / 2), Math.round(at.y / 2));
@@ -228,7 +273,7 @@ void main() {
     gl.uniform1f(u.uTime, clock % 7200);
     gl.uniform3fv(u.uLayerA, layer(0, 1));
     gl.uniform3fv(u.uLayerB, layer(0.5, 40));
-    gl.uniform3fv(u.uRamp, blendStops(hole.pal, warm));
+    gl.uniform3fv(u.uRamp, wear(hole.pal));
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
@@ -264,7 +309,7 @@ void main() {
     const { den, peak, out } = galaxy;
     den.fill(0); peak.fill(0); out.fill(0);
 
-    const at = place(), R = at.r * 4.2, sx = dpr / cw, sy = dpr / ch;
+    const at = placeNow(), R = at.r * 3.6, sx = dpr / cw, sy = dpr / ch;
     const ct = Math.cos(1.12), st = Math.sin(1.12), cr = Math.cos(-0.38), sr = Math.sin(-0.38);
     const cell = (rr, a, z) => {
       const x = rr * Math.cos(a), y = rr * Math.sin(a), k = 1040 / (1040 + y * st + z * ct);
@@ -331,7 +376,7 @@ void main() {
     gl.uniform1i(u.uAtlas, 1);
     gl.uniform2f(u.uSize, canvas.width, canvas.height);
     gl.uniform2i(u.uCell, cw, ch);
-    gl.uniform3fv(u.uRamp, blendStops(galaxy.pal, warm));
+    gl.uniform3fv(u.uRamp, wear(galaxy.pal));
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
@@ -339,7 +384,7 @@ void main() {
     raf = 0;
     if (!gl || gl.isContextLost() || mode === "off") return;
     const now = performance.now(), dt = Math.min(0.25, (now - last) / 1000);
-    last = now;
+    last = now; dts = dt;
     if (mode === "still") warm = warmTo;
     else { clock += dt; warm += (warmTo - warm) * (1 - Math.exp(-dt * 1.1)); }
     if (kind === "hole") drawHole(); else drawGalaxy();
@@ -358,7 +403,7 @@ void main() {
       if (dirty) raf = requestAnimationFrame(draw);
       return;
     }
-    timer = setTimeout(() => { timer = 0; raf = requestAnimationFrame(draw); }, 1000 / FPS[mode]);
+    timer = setTimeout(() => { timer = 0; raf = requestAnimationFrame(draw); }, from ? 0 : 1000 / FPS[mode]);
   }
   function redraw() { dirty = true; schedule(); }
 
@@ -397,7 +442,7 @@ void main() {
     last = performance.now();
     // A game often takes focus just as recording starts: finish the warm-up
     // rather than hold it halfway.
-    if (mode === "still" && Math.abs(warm - warmTo) > 0.01) dirty = true;
+    if (mode === "still" && (from || Math.abs(warm - warmTo) > 0.01)) { from = null; dirty = true; }
     if (wasOff) { dirty = true; raf = requestAnimationFrame(draw); } else schedule();
   }
   function setKind(next) {
@@ -473,7 +518,7 @@ void main() {
     }
   }
 
-  window.NebScene = { mount, setMode, setKind, setRecording, place, drawClock, redraw,
+  window.NebScene = { mount, tintRamp, parseStops, setTint(c) { tint = c; redraw(); }, setMode, setKind, setRecording, setPose, place, drawClock, redraw,
     get ok() { return !!gl; }, get kind() { return kind; }, get mode() { return mode; },
     /* For the speed check: frames drawn and CPU milliseconds spent on them. */
     stats() { const o = { frames, cost }; frames = cost = 0; return o; } };

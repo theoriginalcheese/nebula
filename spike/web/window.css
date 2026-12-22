@@ -2,7 +2,7 @@
  * view. Everything inside the other pages is in app.css.
  *
  * One structural device: dither. The same four pixel checker marks the current
- * page, the storage bar, tonight's recordings and the ring on Stop. No boxes,
+ * page, today's recordings and the ring on Stop. No boxes,
  * no glass; a page is text on the veiled scene. */
 
 :root {
@@ -63,6 +63,9 @@
 .tone3 { fill: var(--p3); } .tone4 { fill: var(--p4); }
 
 .tabs { display: flex; gap: 8px; }
+/* The page you are on is the bright one; the rest wait. */
+.page-btn .px, .bar-btn .px { opacity: .55; transition: opacity var(--hover-ms) var(--ease); }
+:is(.page-btn, .bar-btn):is(:hover, .is-active, [aria-pressed="true"]) .px { opacity: 1; }
 .page-btn, .bar-btn {
   position: relative;
   display: flex; align-items: center; gap: 8px;
@@ -112,46 +115,9 @@
 .icon-btn:hover { color: var(--text); background: rgb(var(--hairline-rgb) / .08); }
 #btn-close:hover { background: rgb(var(--ember-rgb) / .8); }
 
-/* --- the orbit layout --------------------------------------------------- */
-/* On Session the same page list leaves the bar and sits round the hole. Reach
-   for it and it drops into a labelled row underneath. On other pages it is the
-   bar again, because there the hole is behind the veil. */
-:root[data-layout="orbit"][data-page="dashboard"] {
-  .tabs {
-    --ring: calc(var(--hole-r) * 2.5);
-    position: fixed;
-    left: calc(var(--hole-x) - var(--ring)); top: calc(var(--hole-y) - var(--ring));
-    width: calc(var(--ring) * 2); height: calc(var(--ring) * 2);
-    border-radius: 50%;
-  }
-  /* Holds the hover while the pointer crosses from the ring to the row. */
-  .tabs::before {
-    content: "";
-    position: absolute; left: 50%; top: 60%; width: 480px; height: 56%;
-    transform: translateX(-50%);
-    pointer-events: none;
-  }
-  .tabs:is(:hover, :focus-within)::before { pointer-events: auto; }
-  .page-btn {
-    position: absolute; left: 50%; top: 50%;
-    width: 88px; height: 56px; margin: -28px 0 0 -44px;
-    flex-direction: column; justify-content: center; gap: 4px;
-    transform: rotate(var(--at)) translateX(var(--ring)) rotate(calc(-1 * var(--at)));
-    transition: transform var(--hover-ms) var(--ease), color var(--hover-ms) var(--ease);
-  }
-  .page-btn span { opacity: 0; transition: opacity var(--pane-change-ms) var(--ease); }
-  .page-btn::after { left: 24px; right: 24px; opacity: 0; }
-  .tabs:is(:hover, :focus-within) .page-btn::after { opacity: 1; }
-  .page-btn:nth-child(1) { --at: 150deg; --row: -2; }
-  .page-btn:nth-child(2) { --at: 122deg; --row: -1; }
-  .page-btn:nth-child(3) { --at: 90deg;  --row: 0; }
-  .page-btn:nth-child(4) { --at: 58deg;  --row: 1; }
-  .page-btn:nth-child(5) { --at: 30deg;  --row: 2; }
-  .tabs:is(:hover, :focus-within) .page-btn {
-    transform: translate(calc(var(--row) * 92px), var(--ring));
-  }
-  .tabs:is(:hover, :focus-within) .page-btn span { opacity: 1; }
-}
+/* A look draws its own bar and pages; the plain ones wait behind it. */
+.has-look .chrome { visibility: hidden; }
+.has-look .veil { opacity: 0 !important; }
 
 /* --- pages ------------------------------------------------------------- */
 
@@ -191,8 +157,6 @@
 .source, .hint { font-size: 14px; line-height: 20px; color: var(--text-secondary); max-width: 44ch; }
 .clock { display: block; margin: 8px 0 8px -4px; image-rendering: pixelated; }
 [data-scene="galaxy"] .clock { image-rendering: auto; }
-.facts { display: flex; gap: 16px; font-size: 14px; line-height: 20px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
-.facts span:empty { display: none; }
 .hero-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 24px; padding: 12px 0 8px 12px; }
 
 /* The main action is a small eclipse. Its corona is dithered, half open at
@@ -258,59 +222,20 @@
 .view-info { display: flex; justify-content: space-between; gap: 16px; padding-top: 12px; min-height: 32px; font-size: 13px; line-height: 20px; color: var(--text-secondary); opacity: 0; transition: opacity var(--pane-change-ms) var(--ease); }
 .view.is-up .view-info { opacity: 1; }
 
-/* --- tonight ------------------------------------------------------------ */
-/* Each recording is a stretch of dither on one long line, so a glance reads as
-   texture and a closer look reads as times. */
-.ribbon {
-  position: relative; height: 56px;
-  background: linear-gradient(rgb(var(--hairline-rgb) / .16), rgb(var(--hairline-rgb) / .16)) 0 100% / 100% 2px no-repeat;
-}
+/* --- today -------------------------------------------------------------- */
+/* Each recording is a stretch of dither on one long line. */
+.ribbon { position: relative; height: 24px; margin-top: 8px; box-shadow: inset 0 -1px rgb(var(--hairline-rgb) / .16); }
 .blk {
-  position: absolute; bottom: 0; height: 40px; min-width: 4px;
+  position: absolute; bottom: 0; height: 16px; min-width: 4px;
   background: var(--dither);
   transition: opacity var(--hover-ms) var(--ease);
 }
-.blk::before {
-  content: ""; position: absolute; inset: 50% 0 0;
-  background: linear-gradient(transparent, var(--p3));
-}
-.ribbon:hover .blk:not(:hover) { opacity: .5; }
-.blk.live::after {
-  content: ""; position: absolute; right: 0; top: -8px; bottom: 0; width: 2px;
-  background: var(--p4);
-  animation: pulse var(--live-dot-ms) var(--ease) infinite;
-}
-.blk-label {
-  position: absolute; left: 0; right: 0; bottom: 100%;
-  font-size: 12px; line-height: 16px; color: var(--text-secondary);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  pointer-events: none;
-}
-.ribbon-mark { position: absolute; bottom: 0; width: 2px; height: 8px; background: rgb(var(--hairline-rgb) / .16); }
-.ribbon-now { position: absolute; bottom: 0; width: 2px; height: 48px; background: var(--text); }
-.ribbon-empty { position: absolute; inset: 0 0 16px; display: grid; place-items: center start; font-size: 14px; color: var(--text-secondary); }
-.ribbon-axis { display: flex; justify-content: space-between; margin-top: 4px; font-size: 12px; color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
-.ribbon-legend { display: flex; flex-wrap: wrap; gap: 4px 24px; margin-top: 8px; }
-.ribbon-legend[hidden] { display: none; }
-.ribbon-legend-row { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-secondary); }
-.ribbon-legend-row i { width: 8px; height: 8px; background: var(--dither); }
-.ribbon-legend-row b { font-weight: 400; color: var(--text); font-variant-numeric: tabular-nums; }
-.ribbon-legend-row em { font-style: normal; color: var(--text-tertiary); }
-
-.tiles { display: flex; flex-wrap: wrap; gap: 8px 40px; margin-top: 16px; }
-.stat { display: flex; align-items: baseline; gap: 8px; }
-.stat .v { font: 300 24px/32px var(--font-display); font-stretch: condensed; }
-.stat .u { margin-left: 4px; font-size: 15px; }
-.stat .k { font-size: 13px; color: var(--text-secondary); }
-
-.forecast { display: grid; gap: 4px; padding: 12px 8px; }
-.forecast-line { font-size: 14px; }
-.forecast-meta { font-size: 12px; color: var(--text-tertiary); }
-.meter { height: 4px; margin-top: 4px; overflow: hidden; background: rgb(var(--hairline-rgb) / .12); }
-.meter span { display: block; width: 100%; height: 100%; background: var(--p3); transform: scaleX(0); transform-origin: left; }
+.ribbon:hover .blk:not(:hover) { opacity: .4; }
+.blk.live { background-color: var(--p2); }
+.ribbon-now { position: absolute; bottom: 0; width: 2px; height: 24px; background: var(--text); }
+.ribbon-axis { display: flex; justify-content: space-between; margin-top: 4px; font-size: 12px; line-height: 16px; color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
 
 .log { flex: 1; min-height: 0; overflow-y: auto; font-size: 13px; color: var(--text-secondary); }
-.settings-more { margin-top: 16px; }
 .build { font-size: 12px; color: var(--text-tertiary); }
 
 /* First run: nothing up here works until setup is done. */

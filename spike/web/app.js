@@ -22,8 +22,8 @@ const $ = (id) => document.getElementById(id);
 const PANE_META = {
   dashboard: { title: "Session", actions: [] },
   clips:     { title: "Clips", actions: "clips" },
-  games:     { title: "Games", actions: [["btn-rescan", "Rescan library"]] },
-  remote:    { title: "Remote streaming", actions: [] },
+  games:     { title: "Games", actions: "games" },
+  remote:    { title: "Remote", actions: [] },
   settings:  { title: "Settings", actions: [] },
   // Reached from Settings and from search, so Settings stays lit in the bar.
   activity:  { title: "Activity log", tab: "settings",
@@ -32,7 +32,7 @@ const PANE_META = {
 };
 
 let currentPane = "dashboard";
-let settingsGroup = "obs";
+let settingsGroup = "appearance";
 let bootCfg = null;
 let lastSnapshot = null;
 /* First successful snapshot. Until then we refuse .asleep — otherwise a
@@ -43,6 +43,8 @@ let dataReady = false;
 let clipState = { game: "", query: "", sort: "Newest" };
 let paletteState = { open: false, query: "", index: 0, flat: [], total: 0, groups: [] };
 let profileState = { basename: "", name: "", profile: null, summary: "", gb: null };
+let gamesState = { tab: "games", query: "" };
+let settingsAdvanced = false;
 let pendingGameSelect = "";
 
 const PROFILE_ENCODERS = {
@@ -130,6 +132,14 @@ function listboxHtml({ id, className, ariaLabel, options, value, profile, settin
       <span class="listbox-value">${esc(selected ? selected.label : "")}</span>
       <span class="listbox-chevron" aria-hidden="true"></span>
     </button>
+  </div>`;
+}
+
+/* Three or four answers fit in one line, so they are all on show. It carries the
+   same data attributes and fires the same change event as the listbox. */
+function segHtml({ options, value, label, attrs }) {
+  return `<div class="seg no-drag" role="group" aria-label="${esc(label || "")}" data-value="${esc(value)}" ${attrs || ""}>
+    ${options.map((o) => `<button type="button" data-seg="${esc(o.value)}" aria-pressed="${o.value === value}">${esc(o.label)}</button>`).join("")}
   </div>`;
 }
 
@@ -254,8 +264,9 @@ function paletteHotkeyMatch(e) {
 
 /* --- pane switching ---------------------------------------------------- */
 
-function showPane(name) {
+function showPane(name, classic = false) {
   if (!PANE_META[name]) return;
+  classicPage = classic;
   closeListboxPanel(false);
   currentPane = name;
   const lit = PANE_META[name].tab || name;
@@ -276,41 +287,37 @@ function showPane(name) {
   actions.innerHTML = "";
   if (name === "clips") {
     actions.innerHTML = `
-      <input class="clip-search no-drag" id="clip-search" type="search"
-             placeholder="Search clips" value="${esc(clipState.query)}" autocomplete="off">
+      <input class="search-input no-drag" id="clip-search" type="search" aria-label="Search clips"
+             placeholder="Search" value="${esc(clipState.query)}" autocomplete="off">
+      ${listboxHtml({
+        id: "clip-game",
+        className: "plain-select",
+        ariaLabel: "Show clips from",
+        options: clipGameOptions((lastSnapshot && lastSnapshot.clips_panel) || {}),
+        value: clipState.game,
+      })}
       ${listboxHtml({
         id: "clip-sort",
-        className: "clip-sort",
+        className: "plain-select",
         ariaLabel: "Sort clips",
-        options: [
-          { value: "Newest", label: "Newest" },
-          { value: "Oldest", label: "Oldest" },
-          { value: "Largest", label: "Largest" },
-        ],
+        options: ["Newest", "Oldest", "Largest"].map((v) => ({ value: v, label: v })),
         value: clipState.sort,
       })}
-      <button class="pill ghost no-drag" id="btn-refresh-clips" type="button">Refresh</button>`;
-    bindListboxValue($("clip-sort"));
-  } else if (name === "settings") {
-    const saved = (lastSnapshot && lastSnapshot.settings.saved_at) || "";
-    if (saved) {
-      const stamp = document.createElement("span");
-      stamp.className = "settings-saved";
-      stamp.innerHTML = `<i></i>Saved ${esc(saved)}`;
-      actions.appendChild(stamp);
-    }
-  }
-  for (const [id, label] of meta.actions === "clips" ? [] : (meta.actions || [])) {
-    const b = document.createElement("button");
-    b.className = "pill ghost no-drag";
-    b.id = id;
-    if (id === "btn-refresh") {
-      b.innerHTML = `${esc(label)}<i class="trail">&#8635;</i>`;
-      b.className = "pill no-drag";
-    } else {
+      <button class="row-act no-drag" id="btn-refresh-clips" type="button" title="Look for new clips" aria-label="Look for new clips">&#xE72C;</button>`;
+    actions.querySelectorAll(".listbox").forEach(bindListboxValue);
+  } else if (name === "games") {
+    actions.innerHTML = `
+      <input class="search-input no-drag" id="game-search" type="search" aria-label="Search games"
+             placeholder="Search" value="${esc(gamesState.query)}" autocomplete="off">
+      <button class="row-act no-drag" id="btn-rescan" type="button" title="Look for new Steam games" aria-label="Look for new Steam games">&#xE72C;</button>`;
+  } else {
+    for (const [id, label] of meta.actions) {
+      const b = document.createElement("button");
+      b.className = "text-btn no-drag";
+      b.id = id;
       b.textContent = label;
+      actions.appendChild(b);
     }
-    actions.appendChild(b);
   }
 
   // load() skips panes that are off screen. Paint this one from the latest
@@ -351,14 +358,6 @@ function setHtmlIfChanged(el, html) {
   el.innerHTML = html;
 }
 
-function renderTiles(d) {
-  setHtmlIfChanged($("tiles"), d.tiles.map((t) => `
-    <div class="stat">
-      <span class="v">${esc(t.v)}${t.u ? `<span class="u">${esc(t.u)}</span>` : ""}</span>
-      <span class="k">${esc(t.k)}${t.sub ? `, ${esc(t.sub)}` : ""}</span>
-    </div>`).join(""));
-}
-
 function renderActivity(d) {
   const a = d.activity;
   const filt = a.filter || "All";
@@ -377,67 +376,51 @@ function renderActivity(d) {
     </div>`).join(""));
 }
 
-/* The ribbon used to be one flat bar with everything - which game, how long,
-   when - hidden inside a native `title`. Three things make it readable without
-   inventing a second hue: gridlines so a position is a time, a "now" marker so
-   the empty stretch reads as "not yet" rather than "nothing", and a legend
-   that says what was recorded and for how long. Hovering a span writes its
-   detail into the header, in one fixed place. */
-function ribbonSummary(r) {
-  const n = r.spans.length;
-  if (!n) return "no spans today";
-  return `${n} span${n > 1 ? "s" : ""} · ${fmtHMS(r.total_s)} recorded`;
+/* Today on one line, drawn from the clips themselves: each ran for its length and
+   ended when its file was last written. (The session log also holds sessions
+   that never closed, so its total could pass the hours in the day.) At rest the
+   line says how much was recorded; point at a stretch and it says which game
+   and when. */
+function todaySpans(d) {
+  const day = 864e5, start = new Date().setHours(0, 0, 0, 0), now = Date.now(), spans = [];
+  const add = (game, from, to, live) => {
+    const a = Math.max(from, start), b = Math.min(to, now);
+    if (b > a) spans.push({ game, a, b, live, left: (a - start) / day, width: (b - a) / day });
+  };
+  const live = d.hero.state === "recording" || d.hero.state === "paused";
+  const clips = (fullClipsPanel && fullClipsPanel.clips) || [];
+  for (const c of clips) if (c.length) add(c.game, c.mtime * 1000 - elapsedSeconds(c.length) * 1000, c.mtime * 1000);
+  if (live) add(isUnfinished(clips[0], d) ? clips[0].game : d.hero.title, now - elapsedSeconds(d.hero.elapsed) * 1000, now, true);
+  return spans;
+}
+
+/* The newest file has no length until OBS closes it. */
+const isUnfinished = (c, d) => !!c && !c.length && ["recording", "paused"].includes(d.hero.state);
+
+const clockLabel = (t) => new Date(t).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+
+/* 61260 -> "17h 1m". Under a minute is not worth a number. */
+function spokenTime(seconds) {
+  const m = Math.floor((seconds || 0) / 60), h = Math.floor(m / 60);
+  if (!m) return "Under a minute";
+  return h ? `${h}h ${m % 60}m` : `${m}m`;
 }
 
 function renderRibbon(d) {
-  const track = $("ribbon");
-  if (!track) return;
-  const r = d.ribbon;
-  const spans = r.spans;
-  $("ribbon-meta").textContent = ribbonSummary(r);
-
-  const marks = (r.hour_marks || [])
-    .map((p) => `<span class="ribbon-mark" style="left:${(p * 100).toFixed(4)}%"></span>`)
-    .join("");
-  const now = r.now_pct === undefined ? ""
-    : `<span class="ribbon-now" style="left:${(r.now_pct * 100).toFixed(4)}%"></span>`;
-
-  if (!spans.length) {
-    track.innerHTML = marks + now +
-      `<span class="ribbon-empty">nothing recorded today</span>`;
-  } else {
-    track.innerHTML = marks + spans.map((s, i) => {
-      const w = Math.max(0.4, s.width_pct * 100);
-      const game = s.game || "unknown";
-      // Only label a span with room for it; anything narrower would clip to
-      // an ellipsis and say less than the legend already does.
-      const label = w > 12 ? `<span class="blk-label">${esc(game)}</span>` : "";
-      return `<div class="blk ${s.live ? "live" : ""}" data-span="${i}"
-           style="left:${(s.start_pct * 100).toFixed(2)}%;width:${w.toFixed(2)}%"
-           >${label}</div>`;
-    }).join("") + now;
-  }
-  $("ribbon-axis").innerHTML = r.axis.map((a) => `<span>${esc(a)}</span>`).join("");
-
-  const legend = $("ribbon-legend");
-  if (legend) {
-    legend.innerHTML = (r.by_game || []).map((g) => `
-      <span class="ribbon-legend-row">
-        <i></i>${esc(g.game)}
-        <b>${esc(fmtHMS(g.seconds))}</b>
-        ${g.count > 1 ? `<em>${g.count} spans</em>` : ""}
-      </span>`).join("");
-    legend.hidden = !(r.by_game || []).length;
-  }
-
-  track.onpointerleave = () => { $("ribbon-meta").textContent = ribbonSummary(r); };
+  const track = $("ribbon"), line = $("ribbon-meta");
+  if (currentPane !== "clips") return;
+  const spans = todaySpans(d), total = spans.reduce((t, s) => t + (s.b - s.a) / 1000, 0);
+  const rest = spans.length ? `<b>${esc(spokenTime(total))}</b> recorded today` : "Nothing recorded today";
+  const pct = (v) => (v * 100).toFixed(2);
+  setHtmlIfChanged(track, spans.map((s, i) => `<div class="blk ${s.live ? "live" : ""}" data-span="${i}"
+      style="left:${pct(s.left)}%;width:${pct(s.width)}%"></div>`).join("")
+    + `<span class="ribbon-now" style="left:${pct((d.ribbon || {}).now_pct || 0)}%"></span>`);
+  setHtmlIfChanged($("ribbon-axis"), ((d.ribbon || {}).axis || []).map((a) => `<span>${esc(a)}</span>`).join(""));
+  if (!track.matches(":hover")) line.innerHTML = rest;
+  track.onpointerleave = () => { line.innerHTML = rest; };
   track.onpointerover = (e) => {
-    const blk = e.target.closest(".blk");
-    if (!blk) return;
-    const s = spans[parseInt(blk.dataset.span, 10)];
-    if (!s) return;
-    $("ribbon-meta").textContent =
-      `${s.game || "unknown"} · ${s.start_label}–${s.end_label} · ${fmtHMS(s.duration_s)}`;
+    const blk = e.target.closest(".blk"), s = blk && spans[Number(blk.dataset.span)];
+    if (s) line.innerHTML = `<b>${esc(s.game || "Unknown game")}</b> ${clockLabel(s.a)} to ${s.live ? "now" : clockLabel(s.b)}, ${esc(spokenTime((s.b - s.a) / 1000))}`;
   };
 }
 
@@ -465,21 +448,20 @@ function filterClips(clips) {
   return rows;
 }
 
-function renderClipGames(cp) {
-  const host = $("clip-games");
-  if (!host) return;
-  const games = cp.games || [];
-  host.innerHTML = games.map((g) => {
-    const key = g.key || "";
-    const active = clipState.game === key;
-    return `<button class="clip-game no-drag ${active ? "is-active" : ""}" type="button"
-                    data-game="${esc(key)}">
-      <span class="nm">${esc(g.name)}</span>
-      <span class="ct">${g.count}</span>
-    </button>`;
-  }).join("");
+function clipGameOptions(cp) {
+  const games = cp.games && cp.games.length ? cp.games : [{ key: "", name: "All clips" }];
+  return games.map((g) => ({ value: g.key || "", label: g.key ? `${g.name} (${g.count})` : "All games" }));
 }
 
+function renderClipGames(cp) {
+  const host = $("clip-game");
+  if (!host || listboxState.host === host) return;
+  const options = clipGameOptions(cp);
+  // The last clip of a game can go while it is the filter.
+  if (!options.some((o) => o.value === clipState.game)) clipState.game = "";
+  host.dataset.listboxOptions = JSON.stringify(options);
+  listboxSetValue(host, clipState.game, true);
+}
 
 /* ---- On-demand NAS clips (interaction states) -------------------------
    States a screenshot cannot show: remote → downloading (bytes) → cached,
@@ -525,12 +507,9 @@ function clipUiState(c) {
 function clipBadge(state) {
   switch (state) {
     case "local": return null;
-    case "cached":
-      return { cls: "clip-badge clip-badge-cached", label: "Cached",
-        title: "Temporary local cache — safe to evict" };
     case "remote":
       return { cls: "clip-badge clip-badge-remote", label: "NAS",
-        title: "On NAS — Play downloads a temporary copy" };
+        title: "On the NAS. Play downloads a temporary copy." };
     case "downloading":
       return { cls: "clip-badge clip-badge-downloading", label: "Fetching",
         title: "Downloading into local cache" };
@@ -584,11 +563,9 @@ function clipStatusLine(c, state) {
     return bytes ? `${verb} ${formatClipBytes(bytes)}…` : (state === "paused" ? "Paused" : "Starting download…");
   }
   if (state === "error" && live && live.error) return live.error;
-  if (state === "offline") return "On NAS · unreachable right now";
-  if (state === "missing") return "Indexed · file not found on NAS";
-  if (state === "remote") return `${c.rel} · Play to fetch`;
-  if (state === "cached") return `${c.rel} · cached locally`;
-  return c.rel || "";
+  if (state === "offline") return "On the NAS, which is offline";
+  if (state === "missing") return "Missing from the NAS";
+  return c.facts || "";
 }
 
 function clipProgressPct(rel) {
@@ -601,6 +578,7 @@ function clipProgressPct(rel) {
 }
 
 function updateClipRowProgress(rel) {
+  if (window.Look) Look.fetching(clipFetchUi[rel]);
   const row = document.querySelector(`.clip-row[data-rel="${CSS.escape(rel)}"]`);
   if (!row) return;
   const live = clipFetchUi[rel] || {};
@@ -615,7 +593,7 @@ function updateClipRowProgress(rel) {
   const meter = row.querySelector(".clip-fetch-meter > i");
   const wrap = row.querySelector(".clip-fetch-meter");
   if (sub) {
-    const stub = { rel, location: row.dataset.location, availability: row.dataset.availability };
+    const stub = { rel, facts: row.dataset.facts };
     sub.textContent = clipStatusLine(stub, ui);
   }
   if (play) {
@@ -755,29 +733,9 @@ async function cancelClipFetch(rel) {
       clearInterval(clipFetchTimers[rel]);
       delete clipFetchTimers[rel];
     }
-    const row = document.querySelector(`.clip-row[data-rel="${CSS.escape(rel)}"]`);
-    if (row) {
-      row.classList.remove("is-fetching", "is-paused");
-      const wrap = row.querySelector(".clip-fetch-meter");
-      if (wrap) wrap.classList.remove("is-on", "is-paused");
-      const cancel = row.querySelector("[data-cancel-fetch]");
-      if (cancel) { cancel.hidden = true; cancel.disabled = true; }
-      const play = row.querySelector("[data-open]");
-      if (play) {
-        play.classList.remove("is-fetching", "is-paused");
-        play.textContent = clipPlayGlyph(row.dataset.location === "remote" ? "remote" : "local");
-        play.title = clipPlayTitle(row.dataset.location === "remote" ? "remote" : "local");
-      }
-      const badge = row.querySelector(".clip-badge");
-      if (badge && row.dataset.location === "remote") {
-        badge.className = "clip-badge clip-badge-remote";
-        badge.textContent = "NAS";
-      }
-      const sub = row.querySelector(".sub");
-      if (sub && row.dataset.location === "remote") {
-        sub.textContent = `${rel} · Play to fetch`;
-      }
-    }
+    // Progress was drawn straight onto the card, so draw the wall afresh.
+    $("rows")._cards = "";
+    if (lastSnapshot) renderClips(lastSnapshot);
   } catch (err) {
     alert(String(err && err.message || err || "Couldn't cancel"));
   }
@@ -892,26 +850,14 @@ function renderClips(d) {
   const light = d.clips_panel || {};
   let cp = light;
   if (light.rows === "deferred") {
-    if (!clipsRowsPending && !sameClipsRevision(light, fullClipsPanel)) {
-      clipsRowsPending = true;
-      window.pywebview.api.clips_rows().then(panel => {
-        fullClipsPanel = panel;
-        if (lastSnapshot && currentPane === "clips") renderClips(lastSnapshot);
-      }).catch(e => fail("clips", e)).finally(() => { clipsRowsPending = false; });
+    if (!sameClipsRevision(light, fullClipsPanel)) {
+      loadClipRows(() => { if (lastSnapshot && currentPane === "clips") { renderClips(lastSnapshot); renderRibbon(lastSnapshot); } });
     }
     cp = { ...light, clips: fullClipsPanel ? fullClipsPanel.clips : [] };
   }
   const rows = $("rows");
-  const foot = $("clips-foot");
   if (!rows) return;
-
   renderClipGames(cp);
-  if (foot) {
-    const bits = [cp.min_clip_note || ""];
-    if (cp.delete_policy) bits.push(cp.delete_policy);
-    foot.textContent = bits.filter(Boolean).join(" · ");
-  }
-
 
   if (cp.scanning && !(cp.clips && cp.clips.length)) {
     rows.innerHTML = `<div class="empty clips-empty clips-empty-rich">
@@ -957,67 +903,67 @@ function renderClips(d) {
     return;
   }
 
-  rows.innerHTML = filtered.map((c) => {
+  // Grouped by day while they are in date order; "Largest" is one long run.
+  let day = "";
+  const cards = filtered.map((c) => {
     const id = esc(c.rel || c.path);
     const state = clipUiState(c);
+    const busy = state === "downloading" || state === "paused";
+    const when = new Date(c.mtime * 1000);
+    const label = clipState.sort === "Largest" ? "" : dayLabel(when);
+    const head = label && label !== day ? `<h2 class="wall-day">${esc(label)}</h2>` : "";
+    day = label;
+    const clock = clockLabel(when);
+    const facts = isUnfinished(c, d) && c === all[0] ? "Recording now" : [label ? clock : shortDate(when), c.length ? spokenLength(c.length) : "", c.size_label].filter(Boolean).join("  ");
     const badge = clipBadge(state);
-    const badgeHtml = badge
-      ? `<span class="${badge.cls}" title="${esc(badge.title)}">${esc(badge.label)}</span>`
-      : "";
-    const playGlyph = clipPlayGlyph(state);
-    const playTitle = clipPlayTitle(state);
-    const status = clipStatusLine(c, state);
-    const pct = clipProgressPct(c.rel || "");
-    const fetching = state === "downloading" ? " is-fetching" : "";
-    const paused = state === "paused" ? " is-paused" : "";
-    const offline = state === "offline" ? " is-offline" : "";
-    const err = state === "error" || state === "missing" ? " is-error" : "";
-    const showCancel = state === "downloading" || state === "paused";
-    return `
-    <div class="clip-row${fetching}${paused}${offline}${err}" data-rel="${id}" data-path="${esc(c.path || "")}"
-         data-location="${esc(c.location || "local")}" data-availability="${esc(c.availability || "online")}"
-         data-ui="${esc(state)}" tabindex="0" role="button"
-         aria-label="Play ${esc(c.title)}">
-      <div class="clip-fetch-meter${showCancel ? " is-on" : ""}${state === "paused" ? " is-paused" : ""}" aria-hidden="true"><i style="transform:scaleX(${pct.toFixed(4)})"></i></div>
-      <div class="clip-main">
-        <div class="thumb">${c.thumb
-          ? `<img src="${c.thumb}" alt="">`
-          : `<span class="init">${esc(c.initials)}</span>`}</div>
-        <div class="clip-text">
-          <div class="name"><span class="name-text">${esc(c.title)}</span>${badgeHtml}</div>
-          <div class="sub">${esc(status)}</div>
+    const flags = [busy ? "is-fetching" : "", state === "paused" ? "is-paused" : "", state === "offline" ? "is-offline" : "",
+      state === "error" || state === "missing" ? "is-error" : ""].filter(Boolean).join(" ");
+    return `${head}
+    <article class="clip-row ${flags}" data-rel="${id}" data-path="${esc(c.path || "")}" data-facts="${esc(facts)}"
+         data-ui="${esc(state)}" tabindex="0" role="button" title="${id}"
+         aria-label="Play ${esc(c.game)}, ${esc(facts)}">
+      <div class="thumb">${c.thumb ? `<img src="${c.thumb}" alt="" decoding="async">` : `<span class="init">${esc(c.initials)}</span>`}
+        ${badge ? `<span class="${badge.cls}" title="${esc(badge.title)}">${esc(badge.label)}</span>` : ""}
+        <div class="acts">
+          <button class="row-act no-drag" type="button" data-open="${id}" title="${esc(clipPlayTitle(state))}">${clipPlayGlyph(state)}</button>
+          <button class="row-act no-drag" type="button" data-cancel-fetch="${id}" title="Cancel download" ${busy ? "" : "hidden disabled"}>${CLIP_GLYPH.cancel}</button>
+          <button class="row-act no-drag" type="button" data-reveal="${id}" title="Show in folder">&#xE838;</button>
+          <button class="row-act no-drag" type="button" data-delete="${id}" title="Delete">&#xE74D;</button>
         </div>
+        <div class="clip-fetch-meter${busy ? " is-on" : ""}" aria-hidden="true"><i style="transform:scaleX(${clipProgressPct(c.rel || "").toFixed(4)})"></i></div>
       </div>
-      <div class="len">${esc(c.length || "")}</div>
-      <div class="size">${esc(c.size_label)}</div>
-      <div class="rec">${esc(c.recorded)}</div>
-      <div class="acts">
-        <button class="row-act no-drag${state === "downloading" ? " is-fetching" : ""}${state === "paused" ? " is-paused" : ""}" type="button" data-open="${id}" title="${esc(playTitle)}">${playGlyph}</button>
-        <button class="row-act no-drag" type="button" data-cancel-fetch="${id}" title="Cancel download"
-                ${showCancel ? "" : "hidden disabled"}>${CLIP_GLYPH.cancel}</button>
-        <button class="row-act no-drag" type="button" data-reveal="${id}" title="Reveal in folder">&#xE838;</button>
-        <button class="row-act no-drag" type="button" data-delete="${id}" title="Delete">&#xE74D;</button>
-      </div>
-    </div>`;
-  }).join("");
-
+      <div class="name">${esc(c.game)}</div>
+      <div class="sub">${esc(clipStatusLine({ rel: c.rel, facts }, state))}</div>
+    </article>`;
+  });
   if (cp.capped && filtered.length >= (cp.cap || 400)) {
-    rows.insertAdjacentHTML("beforeend",
-      `<div class="clips-cap">Showing the newest ${cp.cap} clips. Narrow with search.</div>`);
+    cards.push(`<p class="wall-day quiet-text">These are the newest ${cp.cap}. Older ones are in the folder.</p>`);
   }
+  const html = cards.join("");
+  // The empty states above write here too, so compare with what is on screen.
+  if (rows._cards === html && rows.querySelector(".clip-row")) return;
+  rows._cards = html;
+  rows.innerHTML = html;
+}
+
+const shortDate = (when) => when.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+function dayLabel(when) {
+  const midnight = new Date().setHours(0, 0, 0, 0), days = Math.ceil((midnight - when) / 864e5);
+  if (days <= 0) return "Today";
+  if (days === 1) return "Yesterday";
+  return when.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" });
+}
+/* "4:21:30" -> "4h 21m", "0:04" -> "4s" */
+function spokenLength(text) {
+  const s = text.split(":").reduce((t, n) => t * 60 + (parseInt(n, 10) || 0), 0);
+  return s < 60 ? `${s}s` : spokenTime(s);
 }
 
 function renderForecast(d) {
   const f = d && d.forecast;
   if (!f) return;
-  $("fc-days").textContent = f.label || "—";
-  $("fc-rate").textContent = f.rate || "";
-  // scaleX, NOT width. The bar is laid out at width:100% and scaled down -
-  // animating width relayouts every frame, which the token lint rejects.
-  // Setting width here did nothing except leave the initial scaleX(0) in
-  // place, so the meter has been rendering as an empty track the whole time.
-  const used = Math.max(0, Math.min(1, f.used_pct || 0));
-  $("fc-meter").style.transform = "scaleX(" + used.toFixed(4) + ")";
+  $("fc-days").textContent = f.label || "";
+  $("fc-rate").textContent = (f.rate || "").split(" · ")[0];
 }
 
 function renderConn(d) {
@@ -1030,209 +976,159 @@ function renderConn(d) {
    monogram tile from the name otherwise. Both arrive as a data URL from
    app_icons.py, so this does not have to know which it got - and the empty
    .ico square stays as the fallback if a row somehow has neither. */
-function appIconImg(row) {
-  if (!row.icon) return "";
-  return `<img src="${esc(row.icon)}" alt="" width="22" height="22">`;
+function appIconImg(row, size) {
+  if (!row || !row.icon) return "";
+  return `<img src="${esc(row.icon)}" alt="" width="${size}" height="${size}">`;
+}
+
+const CAPTURE_OPTIONS = [
+  { value: "default", label: "Usual" },
+  { value: "record", label: "Record" },
+  { value: "buffer", label: "Replay only" },
+  { value: "both", label: "Both" },
+];
+const gameKey = (name) => (name || "").toLowerCase();
+
+function renderPending(p) {
+  const host = $("pending-core");
+  host.hidden = !p;
+  // Leave the name alone while it is being typed.
+  if (!p || (host.contains(document.activeElement) && document.activeElement.matches("input"))) return;
+  setHtmlIfChanged(host, `
+    <p class="pending-ask">Is <b>${esc(p.name)}</b> a game?</p>
+    <input class="field-input no-drag" data-pending-name type="text" aria-label="Folder name"
+           value="${esc(p.name)}" autocomplete="off">
+    <button class="pill primary no-drag" data-classify="1" data-key="${esc(p.key)}">Yes, record it</button>
+    <button class="text-btn no-drag" data-classify="0" data-key="${esc(p.key)}">No, ignore it</button>`);
 }
 
 function renderGames(d) {
   const g = d.games;
-  const pending = g.pending || [];
-  const card = $("pending-card");
-  const core = $("pending-core");
-  if (!pending.length) {
-    core.innerHTML = `<div class="empty" style="min-height:64px;width:100%">Nothing awaiting a decision.</div>`;
+  renderPending((g.pending || [])[0]);
+
+  const ignored = gamesState.tab === "ignored";
+  $("games-list").closest(".split").dataset.tab = gamesState.tab;
+  const tab = (key, label, n) =>
+    `<button type="button" data-games-tab="${key}" aria-pressed="${gamesState.tab === key}">${label} <span>${n}</span></button>`;
+  setHtmlIfChanged($("games-tab"), tab("games", "Games", g.games.length) + tab("ignored", "Ignored", g.non_games.length));
+
+  const q = gamesState.query.trim().toLowerCase();
+  const rows = (ignored ? g.non_games : g.games).filter((r) => !q || r.name.toLowerCase().includes(q));
+  const list = $("games-list");
+  if (!rows.length) {
+    setHtmlIfChanged(list, `<p class="quiet-text">${q ? "No matches." : ignored ? "Nothing ignored yet."
+      : "No games yet. Start one and Nebula asks once."}</p>`);
+  } else if (ignored) {
+    setHtmlIfChanged(list, rows.map((r) => `
+      <div class="grow-row is-app" data-promote="${esc(r.name)}">
+        <span class="ico">${appIconImg(r, 24)}</span><span class="nm">${esc(r.name)}</span>
+        <button class="text-btn no-drag" type="button" data-promote-btn>It's a game</button>
+      </div>`).join(""));
   } else {
-    const p = pending[0];
-    core.innerHTML = `
-      <div class="pending-icon">?</div>
-      <div class="pending-body">
-        <span class="pending-badge">Unclassified</span>
-        <div class="pending-name">${esc(p.name)}</div>
-        <div class="pending-sub">${esc(p.sub)}</div>
-        <label class="pending-folder">
-          <span>Folder name</span>
-          <input class="field-input no-drag" data-pending-name type="text"
-                 value="${esc(p.name)}" autocomplete="off">
-        </label>
-      </div>
-      <div class="pending-actions">
-        <button class="pill no-drag" data-classify="1" data-key="${esc(p.key)}">It's a game</button>
-        <button class="pill ghost no-drag" data-classify="0" data-key="${esc(p.key)}">Not a game</button>
-      </div>`;
+    // What you actually record comes first; the rest of the library follows.
+    const clips = {};
+    for (const c of (d.clips_panel || {}).games || []) if (c.key) clips[gameKey(c.key)] = c.count;
+    const count = (r) => clips[gameKey(r.name)] || 0;
+    const played = rows.filter(count).sort((a, b) => count(b) - count(a)), rest = rows.filter((r) => !count(r));
+    const line = (r) => {
+      const exe = (r.exes && r.exes[0]) || "";
+      return `<button class="grow-row no-drag" type="button" data-game="${esc(r.name)}" data-basename="${esc(exe)}"
+          aria-pressed="${!!exe && profileState.basename === exe}">
+        <span class="ico">${appIconImg(r, 24)}</span><span class="nm">${esc(r.name)}</span>
+        ${count(r) ? `<span class="meta">${count(r)}</span>` : ""}</button>`;
+    };
+    setHtmlIfChanged(list, (played.length ? `<h3>Recorded</h3>${played.map(line).join("")}` : "")
+      + (rest.length ? `<h3>${played.length ? "Everything else" : "Library"}</h3>${rest.map(line).join("")}` : ""));
+    // Open on the game you record most, so the page never starts half empty.
+    const first = played.concat(rest).find((r) => r.exes && r.exes[0]);
+    if (!profileState.basename && !pendingGameSelect && first) pendingGameSelect = first.name;
   }
-
-  $("games-head").textContent = `Games ${g.games.length}`;
-  $("nongames-head").textContent = `Not games ${g.non_games.length}`;
-  $("games-foot").textContent = g.foot_games || "";
-  $("nongames-foot").textContent = g.foot_non || "";
-
-  const glist = $("games-list");
-  if (!g.games.length) {
-    glist.innerHTML = `<div class="empty">Nothing classified yet.<br>Launch a game — Nebula asks once and remembers.</div>`;
-  } else {
-    glist.innerHTML = g.games.map((row) => {
-      const basename = (row.exes && row.exes[0]) || "";
-      const active = profileState.basename === basename;
-      const capDefault = g.default_capture || "record";
-      const capNames = { record: "Recording", buffer: "Buffer", both: "Both" };
-      const captureBox = listboxHtml({
-        className: "field-select grow-capture",
-        ariaLabel: "When this game launches",
-        capture: basename,
-        value: row.capture || "default",
-        options: [
-          { value: "default", label: "Default (" + (capNames[capDefault] || "Recording") + ")" },
-          { value: "record", label: "Recording" },
-          { value: "buffer", label: "Buffer" },
-          { value: "both", label: "Both" },
-        ],
-      });
-      return `
-      <div class="grow-row has-capture ${active ? "is-selected" : ""}" data-game="${esc(row.name)}"
-           data-basename="${esc(basename)}">
-        <span class="ico">${appIconImg(row)}</span>
-        <span class="nm">${esc(row.name)}</span>
-        <span class="meta">${esc(row.meta)}</span>
-        ${captureBox}
-      </div>`;
-    }).join("");
-    glist.querySelectorAll(".listbox").forEach(bindListboxValue);
-  }
-
-  const nlist = $("nongames-list");
-  if (!g.non_games.length) {
-    nlist.innerHTML = `<div class="empty">Nothing ignored yet.</div>`;
-  } else {
-    nlist.innerHTML = g.non_games.map((row) => `
-      <div class="grow-row is-app" data-promote="${esc(row.name)}" title="Right-click to move back to Games">
-        <span class="ico">${appIconImg(row)}</span>
-        <span class="nm">${esc(row.name)}</span>
-        <span class="meta">${esc(row.meta)}</span>
-      </div>`).join("");
-  }
-
 
   if (pendingGameSelect) {
-    const want = pendingGameSelect;
+    const want = g.games.find((r) => r.name === pendingGameSelect);
     pendingGameSelect = "";
-    const row = glist.querySelector(`[data-game="${CSS.escape(want)}"]`);
-    if (row) selectGame(row.dataset.basename, row.dataset.game);
+    if (want && want.exes && want.exes[0]) selectGame(want.exes[0], want.name);
   }
 }
 
-function profileFieldHtml(key, label, value, kind, err) {
-  const errHtml = err ? `<div class="field-error">${esc(err)}</div>` : "";
-  if (kind === "bool") {
-    const on = value === true || value === "true" || value === "on";
-    return `<div class="field toggle ${err ? "is-error" : ""}" data-profile-key="${esc(key)}">
-      <div class="toggle-copy">
-        <div class="field-head">
-          <span class="field-label">${esc(label)}</span>
-          <span class="field-key">${esc(key)}</span>
-        </div>
-      </div>
-      <button type="button" class="switch no-drag ${on ? "is-on" : ""}" data-profile-toggle="${esc(key)}"
-              aria-pressed="${on}"></button>
-      ${errHtml}
-    </div>`;
-  }
-  if (kind === "encoder") {
-    const options = [{ value: "", label: PROFILE_INHERIT }]
-      .concat(Object.entries(PROFILE_ENCODERS).map(([id, nm]) => ({ value: id, label: nm })));
-    return `<div class="field ${err ? "is-error" : ""}" data-profile-key="${esc(key)}">
-      <div class="field-head">
-        <span class="field-label">${esc(label)}</span>
-        <span class="field-key">${esc(key)}</span>
-      </div>
-      ${listboxHtml({
-        className: "field-select",
-        options,
-        value: value || "",
-        profile: key,
-      })}
-      ${errHtml}
-    </div>`;
-  }
-  if (kind === "fps") {
-    const options = [{ value: "", label: PROFILE_INHERIT }]
-      .concat(PROFILE_FPS.map((n) => ({ value: String(n), label: String(n) })));
-    return `<div class="field ${err ? "is-error" : ""}" data-profile-key="${esc(key)}">
-      <div class="field-head">
-        <span class="field-label">${esc(label)}</span>
-        <span class="field-key">${esc(key)}</span>
-      </div>
-      ${listboxHtml({
-        className: "field-select",
-        options,
-        value: value != null && value !== "" ? String(value) : "",
-        profile: key,
-      })}
-      ${errHtml}
-    </div>`;
-  }
-  const unit = key === "bitrate_kbps" ? `<span class="field-unit">kb/s</span>` : "";
-  const ph = key === "res" ? "2560x1440"
-    : key === "bitrate_kbps" ? "18000"
-    : key === "scene" ? "leave blank to keep the current scene" : "";
-  return `<div class="field ${err ? "is-error" : ""}" data-profile-key="${esc(key)}">
-    <div class="field-head">
-      <span class="field-label">${esc(label)}</span>
-      <span class="field-key">${esc(key)}</span>
-      ${unit}
+/* One setting to a line: what it is on the left, the control on the right. The
+   config key is in the tooltip for anyone who edits the file by hand. */
+function lineHtml({ key, label, hint, control, err, wide, attrs }) {
+  const [short, more] = splitHint(hint);
+  return `<div class="line${wide ? " is-wide" : ""}${err ? " is-error" : ""}" ${attrs || ""}>
+    <div class="line-copy">
+      <span class="line-label" title="${esc(key || "")}">${esc(label)}</span>
+      ${short ? `<p class="line-hint">${esc(short)}${more
+        ? ` <button type="button" class="more no-drag" data-more>More</button><span hidden>${esc(more)}</span>` : ""}</p>` : ""}
+      ${err ? `<p class="field-error">${esc(err)}</p>` : ""}
     </div>
-    <input class="field-input no-drag" data-profile="${esc(key)}"
-           value="${esc(value ?? "")}" placeholder="${esc(ph)}" autocomplete="off">
-    ${errHtml}
+    <div class="line-control">${control}</div>
   </div>`;
+}
+
+/* First sentence, and whatever follows it. */
+function splitHint(hint) {
+  const m = /^(.{12,}?(?<!\be\.g|\bi\.e)[.?!])\s+(?=[A-Z0-9])(.+)$/s.exec(hint || "");
+  return m ? [m[1], m[2]] : [hint || "", ""];
+}
+
+const switchHtml = (attr, key, on, label) =>
+  `<button type="button" class="switch no-drag ${on ? "is-on" : ""}" ${attr}="${esc(key)}" aria-pressed="${on}" aria-label="${esc(label)}"></button>`;
+
+function profileLine(key, label, hint, value, err) {
+  const menu = key === "fps" ? PROFILE_FPS.map((n) => ({ value: String(n), label: `${n} fps` }))
+    : key === "encoder" ? Object.entries(PROFILE_ENCODERS).map(([id, nm]) => ({ value: id, label: nm })) : null;
+  const text = value == null ? "" : String(value);
+  const control = menu
+    ? listboxHtml({ className: "field-select", ariaLabel: label, profile: key, value: text,
+      options: [{ value: "", label: PROFILE_INHERIT }].concat(menu) })
+    : `<input class="field-input no-drag" data-profile="${esc(key)}" aria-label="${esc(label)}"
+         value="${esc(text)}" placeholder="${PROFILE_INHERIT}" autocomplete="off">`;
+  return lineHtml({ key, label, hint, control, err });
+}
+
+/* The newest still Nebula has of this game, so the page shows the game itself. */
+function gameStill(name) {
+  const clip = ((fullClipsPanel && fullClipsPanel.clips) || [])
+    .filter((c) => c.thumb && gameKey(c.game) === gameKey(name)).sort((a, b) => b.mtime - a.mtime)[0];
+  return clip ? clip.thumb : "";
 }
 
 function renderProfilePanel(errs) {
   const host = $("profile-body");
-  const meta = $("profile-meta");
   if (!host) return;
+  // The page repaints every second or so. Never under somebody's typing.
+  if (!errs && (host.contains(document.activeElement) && document.activeElement.matches("input")
+    || (listboxState.host && host.contains(listboxState.host)))) return;
+  if (!profileState.basename) { setHtmlIfChanged(host, ""); return; }
   errs = errs || {};
-  if (!profileState.basename) {
-    if (meta) meta.textContent = "";
-    host.innerHTML = `<div class="empty profile-empty">Select a game to edit its encoder profile.</div>`;
-    return;
-  }
   const p = profileState.profile || {};
-  const hasProfile = p && Object.keys(p).length > 0;
-  if (meta) meta.textContent = profileState.summary || (hasProfile ? "" : "inherits default");
-  const inheritNote = (!hasProfile && !profileState.summary)
-    ? `<div class="profile-inherit">inherits default profile</div>` : "";
-  const gbLine = profileState.gb
-    ? `<div class="profile-estimate">Estimated <b>${profileState.gb.toFixed(1)} GB/h</b> at this bitrate</div>`
-    : `<div class="profile-estimate is-hidden" id="profile-estimate"></div>`;
-  host.innerHTML = `
-    <div class="profile-title">${esc(profileState.name)}</div>
-    ${profileState.summary
-      ? `<div class="profile-summary">${esc(profileState.summary)}</div>` : ""}
-    ${inheritNote}
-    <div class="profile-folder field">
-      <div class="field-head">
-        <span class="field-label">Folder / display name</span>
-      </div>
-      <div class="profile-folder-row">
-        <input class="field-input no-drag" data-game-name type="text"
-               value="${esc(profileState.name)}" autocomplete="off"
-               placeholder="Recording folder name">
-        <button type="button" class="pill ghost no-drag" data-rename-game>Save name</button>
-      </div>
-      <div class="field-hint">Future recordings only — existing folders stay put.</div>
-    </div>
-    <div class="profile-fields">
-      ${profileFieldHtml("enabled", "Profile enabled", p.enabled !== false, "bool", errs.enabled)}
-      <div class="profile-grid">
-        ${profileFieldHtml("res", "Resolution", p.res || "", "text", errs.res)}
-        ${profileFieldHtml("fps", "Frame rate", p.fps || "", "fps", errs.fps)}
-        ${profileFieldHtml("encoder", "Encoder", p.encoder || "", "encoder", errs.encoder)}
-        ${profileFieldHtml("bitrate_kbps", "Bitrate", p.bitrate_kbps || "", "text", errs.bitrate_kbps)}
-      </div>
-      ${profileFieldHtml("scene", "OBS scene", p.scene || "", "text", errs.scene)}
-    </div>
-    ${gbLine}`;
+  const row = lastSnapshot && lastSnapshot.games.games.find((r) => (r.exes || [])[0] === profileState.basename);
+  const usual = { record: "records it", buffer: "keeps a replay ready", both: "does both" };
+  const def = (lastSnapshot && lastSnapshot.games.default_capture) || "record";
+  const still = gameStill(profileState.name);
+  setHtmlIfChanged(host, `
+    <header class="game-head">
+      ${still ? `<img class="game-still" src="${still}" alt="">` : `<span class="game-icon">${appIconImg(row, 48)}</span>`}
+      <h2 class="game-name">${esc(profileState.name)}</h2>
+    </header>
+    ${lineHtml({ key: profileState.basename, label: "When it starts", hint: `Usual ${usual[def] || usual.record}.`, wide: true,
+      control: segHtml({ label: "When it starts", options: CAPTURE_OPTIONS, value: (row && row.capture) || "default",
+        attrs: `data-capture="${esc(profileState.basename)}"` }) })}
+    ${lineHtml({ label: "Folder name", hint: "New recordings only. Old folders stay where they are.",
+      control: `<input class="field-input no-drag" data-game-name type="text" aria-label="Folder name"
+        value="${esc(profileState.name)}" autocomplete="off">
+        <button type="button" class="text-btn no-drag" data-rename-game hidden>Save</button>` })}
+    <details class="advanced" data-advanced="game" ${profileState.open || Object.keys(errs).length ? "open" : ""}>
+      <summary class="no-drag">Picture quality <span>${esc(profileState.summary || "same as every game")}</span></summary>
+      ${lineHtml({ key: "enabled", label: "Use these for this game", control: switchHtml("data-profile-toggle", "enabled", p.enabled !== false, "Use these for this game"), err: errs.enabled })}
+      ${profileLine("res", "Resolution", "For example 2560x1440.", p.res, errs.res)}
+      ${profileLine("fps", "Frame rate", "", p.fps, errs.fps)}
+      ${profileLine("encoder", "Encoder", "", p.encoder, errs.encoder)}
+      ${profileLine("bitrate_kbps", "Bitrate", profileState.gb
+        ? `In kb/s. About ${profileState.gb.toFixed(1)} GB an hour.` : "In kb/s, for example 18000.", p.bitrate_kbps, errs.bitrate_kbps)}
+      ${profileLine("scene", "OBS scene", "", p.scene, errs.scene)}
+    </details>`);
   host.querySelectorAll(".listbox").forEach(bindListboxValue);
 }
 
@@ -1262,7 +1158,7 @@ async function selectGame(basename, name) {
   basename = (basename || "").trim();
   name = (name || "").trim();
   if (!basename) return;
-  profileState = { basename, name, profile: null, summary: "", gb: null };
+  profileState = { basename, name, profile: null, summary: "", gb: null, open: profileState.open };
   const r = await window.pywebview.api.profile_get(basename);
   if (!r.ok) {
     fail("profile", r.error || "load failed");
@@ -1275,7 +1171,15 @@ async function selectGame(basename, name) {
   profileState.gb = r.gb_per_hour != null ? r.gb_per_hour : null;
   renderProfilePanel();
   if (lastSnapshot) renderGames(lastSnapshot);
-  if (currentPane === "games") showPane("games");
+  // Its picture comes from the clip list, which only the Clips page has asked for.
+  if (!fullClipsPanel) loadClipRows(() => renderProfilePanel());
+}
+
+function loadClipRows(then) {
+  if (clipsRowsPending) return;
+  clipsRowsPending = true;
+  window.pywebview.api.clips_rows().then((panel) => { fullClipsPanel = panel; then(); })
+    .catch((e) => fail("clips", e)).finally(() => { clipsRowsPending = false; });
 }
 
 function collectProfileRaw() {
@@ -1482,7 +1386,8 @@ async function runPaletteRow(idx) {
     fail("palette", r.error || "action failed");
     return;
   }
-  if (r.goto) showPane(r.goto);
+  // A chosen game opens on the full page, which can select it.
+  if (r.goto) showPane(r.goto, !!r.select);
   if (r.select) pendingGameSelect = r.select;
   await load();
 }
@@ -1496,148 +1401,38 @@ function renderMacropad(d) {
   $("macropad-foot").textContent = m.foot;
 }
 
-function fillRemoteMeta(el, text) {
-  if (!el) return;
-  if (text) {
-    el.hidden = false;
-    el.textContent = text;
-  } else {
-    el.hidden = true;
-    el.textContent = "";
-  }
-}
-
-function fillRemotePeers(el, peers) {
-  if (!el) return;
-  el.innerHTML = "";
-  if (!peers || !peers.length) {
-    el.hidden = true;
-    return;
-  }
-  el.hidden = false;
-  for (const p of peers) {
-    const li = document.createElement("li");
-    if (p.online) li.classList.add("is-online");
-    if (p.active) li.classList.add("is-active");
-    if (p.nas) li.classList.add("is-nas");
-    const left = document.createElement("div");
-    left.className = "remote-peer-main";
-    const name = document.createElement("span");
-    name.className = "remote-peer-name";
-    name.textContent = p.name || "—";
-    left.appendChild(name);
-    if (p.ip) {
-      const ip = document.createElement("span");
-      ip.className = "remote-peer-ip";
-      ip.textContent = p.ip;
-      left.appendChild(ip);
-    }
-    const status = document.createElement("span");
-    status.className = "remote-peer-status";
-    status.textContent = p.status || "";
-    li.appendChild(left);
-    li.appendChild(status);
-    el.appendChild(li);
-  }
+function showText(id, text) {
+  const el = $(id);
+  el.textContent = text || "";
+  el.hidden = !text;
 }
 
 function renderRemote(d) {
   const r = d.remote;
   if (!r) return;
-  const blurb = $("remote-blurb");
-  if (blurb) blurb.textContent = r.blurb || "";
+  const moon = r.moonlight || {}, ctrl = moon.control || {}, live = moon.state === "live";
+  $("moon").dataset.state = moon.state || "unknown";
+  $("moon-status").textContent = moon.label || "";
+  const host = ctrl.host || (moon.host && (moon.host.name || moon.host.addr)) || "";
+  $("moon-detail").textContent = live ? moon.detail || ""
+    : moon.note || (!ctrl.installed ? "Moonlight isn't installed, and it's optional."
+      : ctrl.host ? `Ready to connect to ${host}.`
+        : host ? `Last used with ${host}. Choose a PC in settings to connect from here.`
+          : "Choose a PC in settings to connect from here.");
+  // Only what can be pressed right now.
+  $("btn-moon-connect").hidden = $("btn-moon-connect").disabled = live || !ctrl.can_connect;
+  $("btn-moon-disconnect").hidden = !(live || ctrl.client_running);
+  $("btn-moon-open").hidden = !ctrl.installed;
 
-  const moon = Object.assign({}, r.moonlight || {});
-  // Dev preview: ?moonlive=1 forces the live orb colours without a real stream.
-  if (/\bmoonlive=1\b/.test(location.search || "")) {
-    moon.state = "live";
-    moon.label = "Stream live";
-    moon.detail = "Preview — orb colours while a remote session is live.";
-  }
-  const moonState = moon.state || "unknown";
-  const moonDot = $("moon-dot");
-  if (moonDot) moonDot.dataset.state = moonState;
-  const moonOrb = $("moon-orb");
-  if (moonOrb) moonOrb.dataset.state = moonState;
-  $("moon-status").textContent = moon.label || "—";
-  $("moon-detail").textContent = moon.detail || "";
-  const moonNote = $("moon-note");
-  if (moonNote) {
-    if (moon.note) {
-      moonNote.hidden = false;
-      moonNote.textContent = moon.note;
-    } else {
-      moonNote.hidden = true;
-      moonNote.textContent = "";
-    }
-  }
-  const moonVer = $("moon-ver");
-  if (moonVer) {
-    if (moon.version) {
-      moonVer.hidden = false;
-      moonVer.textContent = moon.version;
-    } else {
-      moonVer.hidden = true;
-      moonVer.textContent = "";
-    }
-  }
-  const hostEl = $("moon-host");
-  const host = moon.host;
-  if (hostEl) {
-    if (host && (host.name || host.addr)) {
-      hostEl.hidden = false;
-      const hn = $("moon-host-name");
-      const ha = $("moon-host-addr");
-      if (hn) hn.textContent = host.name || "";
-      if (ha) {
-        ha.textContent = host.addr || "";
-        ha.hidden = !host.addr;
-      }
-    } else {
-      hostEl.hidden = true;
-    }
-  }
-
-  const ctrl = moon.control || {};
-  const target = $("moon-target");
-  if (target) {
-    if (ctrl.host) {
-      target.hidden = false;
-      target.textContent = `Connect · ${ctrl.host} · ${ctrl.app || "Desktop"} · ${ctrl.display_mode || "borderless"}`;
-    } else if (!ctrl.installed) {
-      target.hidden = false;
-      target.textContent = "Optional. Install Moonlight and set a host if you want remote play.";
-    } else {
-      target.hidden = false;
-      target.textContent = "Set a host in Settings to enable Connect.";
-    }
-  }
-  const btnConnect = $("btn-moon-connect");
-  const btnDisc = $("btn-moon-disconnect");
-  const btnOpen = $("btn-moon-open");
-  if (btnConnect) btnConnect.disabled = !ctrl.can_connect;
-  if (btnDisc) btnDisc.disabled = !ctrl.client_running && moon.state !== "live";
-  if (btnOpen) btnOpen.disabled = !ctrl.installed;
-
-  const tail = r.tailscale || {};
-  const tailDot = $("tail-dot");
-  if (tailDot) tailDot.dataset.state = tail.state || "unknown";
-  $("tail-status").textContent = tail.label || "—";
-  $("tail-detail").textContent = tail.detail || "";
-  fillRemoteMeta($("tail-meta"), tail.meta || "");
-  fillRemotePeers($("tail-peers"), tail.peers);
-
-  const offCard = $("remote-offload-card");
-  const offText = $("remote-offload");
-  if (offCard && offText) {
-    if (r.offload && r.offload.enabled && r.offload.text) {
-      offCard.hidden = false;
-      offText.textContent = r.offload.text;
-    } else {
-      offCard.hidden = true;
-      offText.textContent = "";
-    }
-  }
+  const tail = r.tailscale || {}, peers = tail.peers || [];
+  $("tail-status").textContent = tail.state === "up" ? "" : [tail.label, tail.detail].filter(Boolean).join(". ");
+  $("tail-status").title = tail.meta || "";
+  setHtmlIfChanged($("tail-peers"), peers.filter((p) => p.online || p.active).map((p) => `
+    <li><span>${esc(p.name || p.ip || "")}</span><span class="peer-ip">${esc(p.ip || "")}</span>
+      <span class="peer-state">${p.active ? "In use" : ""}</span></li>`).join(""));
+  const off = peers.filter((p) => !p.online && !p.active).map((p) => p.name || p.ip);
+  showText("tail-offline", off.length ? `Offline: ${off.join(", ")}` : "");
+  showText("remote-offload", r.offload && r.offload.enabled ? r.offload.text : "");
 }
 
 async function moonlightAction(kind) {
@@ -1671,12 +1466,9 @@ async function moonlightAction(kind) {
   }
 }
 
+let buildInfo = {};
 function applyVersion(info) {
-  const badge = $("build-badge");
-  if (!badge || !info) return;
-  badge.textContent = info.display || info.release || "";
-  badge.title = info.detail || "";
-  badge.dataset.channel = info.channel || "";
+  if (info) buildInfo = info;
 }
 
 /* Preferences land as a few variables on :root and two data attributes that
@@ -1706,47 +1498,27 @@ function settingsFieldsLocked() {
 
 function renderSettings(d) {
   const s = d.settings;
+  if (!s.groups.length) return;
   applyAppearance(s.appearance);
-  const nav = $("settings-nav");
-  nav.innerHTML = s.groups.map((g) => `
-    <button class="settings-nav-item no-drag ${g.key === settingsGroup ? "is-active" : ""}"
-            data-group="${esc(g.key)}">${esc(g.title)}</button>`).join("");
-
-  $("cfg-path").textContent = s.config_path || "";
-
   const group = s.groups.find((g) => g.key === settingsGroup) || s.groups[0];
-  if (group) settingsGroup = group.key;
-  $("settings-blurb").textContent = (group && group.blurb) || "";
+  settingsGroup = group.key;
+  renderSettingsNav(d);
+  $("settings-title").textContent = group.title;
+  $("settings-blurb").textContent = splitHint(group.blurb)[0];
+  $("settings-saved").textContent = s.saved_at ? `Saved at ${s.saved_at.slice(0, 5)}` : "";
 
-  const fields = s.fields.filter((f) => f.group === settingsGroup);
   const host = $("settings-fields");
-  const preserveFields = settingsFieldsLocked()
-    && host.dataset.group === settingsGroup
-    && host.childElementCount > 0;
-
-  if (!preserveFields) {
-    // Pair host/port and password/reconnect when both present (frame 2c grid).
-    const used = new Set();
-    const chunks = [];
-    const pairWith = {
-      obs_host: "obs_port",
-      obs_password: "reconnect_interval_seconds",
-    };
-    for (const f of fields) {
-      if (used.has(f.key)) continue;
-      const mateKey = pairWith[f.key];
-      const mate = mateKey && fields.find((x) => x.key === mateKey);
-      if (mate) {
-        used.add(f.key); used.add(mate.key);
-        chunks.push(`<div class="field-row-2">${fieldHtml(f)}${fieldHtml(mate)}</div>`);
-      } else {
-        used.add(f.key);
-        chunks.push(fieldHtml(f));
-      }
+  if (!(settingsFieldsLocked() && host.dataset.group === settingsGroup && host.childElementCount)) {
+    const fields = s.fields.filter((f) => f.group === settingsGroup);
+    const main = fields.filter((f) => !f.advanced), more = fields.filter((f) => f.advanced);
+    const html = main.map(fieldHtml).join("") + (more.length ? `
+      <details class="advanced" data-advanced="settings" ${settingsAdvanced ? "open" : ""}>
+        <summary class="no-drag">Advanced <span>${more.length} more</span></summary>${more.map(fieldHtml).join("")}</details>` : "");
+    if (host._lastHtml !== html) {
+      setHtmlIfChanged(host, html);
+      host.querySelectorAll(".listbox").forEach(bindListboxValue);
     }
-    host.innerHTML = chunks.join("");
     host.dataset.group = settingsGroup;
-    host.querySelectorAll(".listbox").forEach(bindListboxValue);
   }
 
   const foot = $("settings-footer");
@@ -1809,59 +1581,71 @@ function renderSettings(d) {
     foot.innerHTML = "";
   }
 
-  if (currentPane === "settings" && s.saved_at) {
-    const actions = $("pane-actions");
-    let stamp = actions.querySelector(".settings-saved");
-    if (!stamp) {
-      stamp = document.createElement("span");
-      stamp.className = "settings-saved";
-      actions.prepend(stamp);
-    }
-    stamp.innerHTML = `<i></i>Saved ${esc(s.saved_at)}`;
+}
+
+/* The groups, and the one thing worth knowing about each without opening it. */
+const SETTINGS_ORDER = [
+  ["appearance", "recording", "replay", "hotkey"],
+  ["obs", "storage", "offload", "gamesync", "remote"],
+  ["updates", "legacy"],
+];
+
+function settingsNote(key, d, value) {
+  switch (key) {
+    case "appearance": return value.appearance_scene === "galaxy" ? "Galaxy" : "Black hole";
+    case "replay": return value.replay_enabled === "on" ? "On" : "Off";
+    case "hotkey": return value.toggle_hotkey || "";
+    case "obs": return d.obs.connected ? "Connected" : "Offline";
+    case "storage": return ((d.forecast || {}).label || "").replace(/^(\d+ days?).*$/, "$1");
+    case "offload": return value.nas_offload_root && !/^Offload off/.test((d.settings.sync_footer || {}).text || "") ? "On" : "Off";
+    case "updates": return d.update_offer && d.update_offer.tag ? "Ready" : "";
+    default: return "";
   }
 }
 
+function renderSettingsNav(d) {
+  const s = d.settings, value = {};
+  for (const f of s.fields) value[f.key] = f.value;
+  const known = SETTINGS_ORDER.flat();
+  const sets = SETTINGS_ORDER.map((keys) => keys.map((k) => s.groups.find((g) => g.key === k)).filter(Boolean));
+  sets[2].push(...s.groups.filter((g) => !known.includes(g.key)));
+  const item = (g) => `<button class="settings-nav-item no-drag" type="button" data-group="${esc(g.key)}"
+      ${g.key === settingsGroup ? 'aria-current="true"' : ""}><span>${esc(g.title)}</span><em>${esc(settingsNote(g.key, d, value))}</em></button>`;
+  setHtmlIfChanged($("settings-nav"), sets.map((set) => `<div>${set.map(item).join("")}</div>`).join("") + `
+    <div>
+      <button class="settings-nav-item no-drag" type="button" data-pane="activity">Activity log</button>
+      <button class="settings-nav-item no-drag" type="button" data-pane="macropad">Macropad</button>
+      <button class="settings-nav-item no-drag" type="button" id="btn-reveal-cfg" title="${esc(s.config_path || "")}">Show config file</button>
+      <p class="build" title="${esc(buildInfo.detail || "")}">${esc(buildInfo.display || buildInfo.release || "")}</p>
+    </div>`);
+}
+
+const SCENE_NAMES = { hole: "Black hole", galaxy: "Galaxy" };
+const sentence = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+
+let settingsError = {};
+
 function fieldHtml(f) {
+  const about = { key: f.key, err: f.key === settingsError.key ? settingsError.text : "", label: f.label, hint: f.hint + (f.restart ? " Takes effect after a restart." : "") };
   if (f.kind === "bool") {
-    const on = f.value === "on";
-    return `<div class="field toggle" data-key="${esc(f.key)}">
-      <div class="toggle-copy">
-        <div class="field-head">
-          <span class="field-label">${esc(f.label)}</span>
-          <span class="field-key">${esc(f.key)}</span>
-        </div>
-        ${f.hint ? `<div class="toggle-hint">${esc(f.hint)}</div>` : ""}
-      </div>
-      <button type="button" class="switch no-drag ${on ? "is-on" : ""}" data-toggle="${esc(f.key)}"
-              aria-pressed="${on}"></button>
-    </div>`;
+    return lineHtml({ ...about, control: switchHtml("data-toggle", f.key, f.value === "on", f.label) });
   }
   if (f.kind === "choice") {
-    const options = (f.choices || []).map((c) => ({ value: c, label: c }));
-    return `<div class="field" data-key="${esc(f.key)}">
-      <div class="field-head">
-        <span class="field-label">${esc(f.label)}</span>
-        <span class="field-key">${esc(f.key)}</span>
-      </div>
-      ${listboxHtml({
-        className: "field-select",
-        options,
-        value: f.value,
-        setting: f.key,
-      })}
-      ${f.hint ? `<div class="field-hint">${esc(f.hint)}</div>` : ""}
-    </div>`;
+    const attrs = `data-setting="${esc(f.key)}"`;
+    if (f.key === "appearance_scene") {
+      return `<div class="scene-pick" role="group" aria-label="Background" data-value="${esc(f.value)}" ${attrs}>
+        ${f.choices.map((c) => `<button type="button" class="no-drag" data-seg="${esc(c)}" aria-pressed="${c === f.value}">
+          <img src="scene-${esc(c)}.webp" alt=""><span>${esc(SCENE_NAMES[c] || sentence(c))}</span></button>`).join("")}</div>`;
+    }
+    const options = f.choices.map((c) => ({ value: c, label: sentence(c) }));
+    return options.length > 4
+      ? lineHtml({ ...about, control: listboxHtml({ className: "field-select", ariaLabel: f.label, options, value: f.value, setting: f.key }) })
+      : lineHtml({ ...about, control: segHtml({ label: f.label, options, value: f.value, attrs }) });
   }
-  const secret = f.kind === "secret" ? ` type="password"` : "";
-  return `<div class="field" data-key="${esc(f.key)}">
-    <div class="field-head">
-      <span class="field-label">${esc(f.label)}</span>
-      <span class="field-key">${esc(f.key)}</span>
-      ${f.unit ? `<span class="field-unit">${esc(f.unit)}</span>` : ""}
-    </div>
-    <input class="field-input no-drag" data-setting="${esc(f.key)}" value="${esc(f.value)}"${secret}>
-    ${f.hint ? `<div class="field-hint">${esc(f.hint)}${f.restart ? " Takes effect after a restart." : ""}</div>` : ""}
-  </div>`;
+  const number = f.kind === "int" || f.kind === "optional_int";
+  return lineHtml({ ...about, wide: f.kind === "path" || f.kind === "list",
+    control: `<input class="field-input no-drag${number ? " is-number" : ""}" data-setting="${esc(f.key)}" aria-label="${esc(f.label)}"
+      value="${esc(f.unit ? String(f.value).replace(/ s$/, "") : f.value)}"${f.kind === "secret" ? ' type="password"' : ""}>${f.unit ? `<span class="unit">${esc(f.unit)}</span>` : ""}` });
 }
 
 let loadPromise = null;
@@ -1903,7 +1687,6 @@ const PANE_SECTIONS = {
   activity: [["activity", renderActivity]],
   clips: [
     ["ribbon", renderRibbon],
-    ["tiles", renderTiles],
     ["clips", renderClips],
   ],
   games: [
@@ -1936,6 +1719,7 @@ function load() {
       try { renderHero(d); } catch (e) { fail("hero", e); }
       try { await applyPreviewStill(d.hero); } catch (e) { fail("preview", e); }
       try { renderForecast(d); } catch (e) { fail("forecast", e); }
+      try { feedLook(d); } catch (e) { fail("look", e); }
       // The visible pane repaints from this snapshot; every other pane is
       // marked stale and repaints when it is next shown.
       for (const name of Object.keys(PANE_SECTIONS)) {
@@ -2429,7 +2213,7 @@ async function ensureBoot() {
     const bootQ = new URLSearchParams(location.search);
     if (bootQ.get("palette") === "1") openPalette();
     if (bootQ.get("listbox") === "1") {
-      showPane("clips");
+      showPane("clips", true);
       setTimeout(() => {
         const lb = $("clip-sort");
         if (lb) openListbox(lb);
@@ -2440,12 +2224,12 @@ async function ensureBoot() {
        Same shape as the switches above. e.g. ?settings=replay */
     if (bootQ.get("settings")) {
       settingsGroup = bootQ.get("settings");
-      showPane("settings");
+      showPane("settings", true);
       if (lastSnapshot) renderSettings(lastSnapshot);
     }
     if (bootQ.get("game")) {
       const gname = bootQ.get("game");
-      showPane("games");
+      showPane("games", true);
       const g = (lastSnapshot && lastSnapshot.games && lastSnapshot.games.games) || [];
       const row = g.find((x) => x.name === gname);
       if (row && row.exes && row.exes[0]) await selectGame(row.exes[0], row.name);
@@ -2455,16 +2239,21 @@ async function ensureBoot() {
 
 async function commitSetting(key, raw) {
   const r = await window.pywebview.api.set_setting(key, raw);
+  settingsError = r.ok ? {} : { key, text: `Not saved: ${r.error || "Nebula didn't accept that"}` };
   if (!r.ok) {
     fail("settings", r.error || "reject");
+    // The markup may match the last paint while the box holds the bad value.
+    $("settings-fields")._lastHtml = null;
     await load();
     return;
   }
   if (r.saved_at && lastSnapshot) {
     lastSnapshot.settings.saved_at = r.saved_at;
-    if (currentPane === "settings") {
-      showPane("settings");
-    }
+    // Show it at once. A field you have moved on to keeps its cursor.
+    const field = lastSnapshot.settings.fields.find((f) => f.key === key);
+    if (field && (field.kind === "choice" || field.kind === "bool")) field.value = raw;
+    if (r.appearance) lastSnapshot.settings.appearance = r.appearance;
+    if (currentPane === "settings") renderSettings(lastSnapshot);
   }
 }
 
@@ -2548,8 +2337,45 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
+  const seg = e.target.closest("[data-seg]");
+  if (seg) {
+    const host = seg.parentElement;
+    if (host.dataset.value === seg.dataset.seg) return;
+    host.dataset.value = host.value = seg.dataset.seg;
+    for (const b of host.children) b.setAttribute("aria-pressed", String(b === seg));
+    host.dispatchEvent(new Event("change", { bubbles: true }));
+    return;
+  }
+
+  const more = e.target.closest("[data-more]");
+  if (more) {
+    more.nextElementSibling.hidden = false;
+    more.remove();
+    return;
+  }
+
+  const gamesTab = e.target.closest("[data-games-tab]");
+  if (gamesTab) {
+    gamesState.tab = gamesTab.dataset.gamesTab;
+    $("games-list").scrollTop = 0;
+    renderGames(lastSnapshot);
+    return;
+  }
+
+  if (e.target.closest("[data-promote-btn]")) {
+    await promoteApp(e.target.closest("[data-promote]"));
+    return;
+  }
+
+  if (e.target.closest("#btn-moon-setup")) {
+    settingsGroup = "remote";
+    showPane("settings", true);
+    if (lastSnapshot) renderSettings(lastSnapshot);
+    return;
+  }
+
   const gameRow = e.target.closest(".grow-row[data-basename]");
-  if (gameRow && !e.target.closest(".listbox")) {
+  if (gameRow) {
     await selectGame(gameRow.dataset.basename, gameRow.dataset.game);
     return;
   }
@@ -2584,13 +2410,6 @@ document.addEventListener("click", async (e) => {
   }
   if (e.target.closest("#btn-reveal-root")) {
     return window.pywebview.api.open_recording_root();
-  }
-
-  const clipGame = e.target.closest(".clip-game");
-  if (clipGame) {
-    clipState.game = clipGame.dataset.game || "";
-    if (lastSnapshot) renderClips(lastSnapshot);
-    return;
   }
 
   const openBtn = e.target.closest("[data-open]");
@@ -2670,7 +2489,9 @@ document.addEventListener("click", async (e) => {
   if (heroAct) {
     const label = heroAct.dataset.heroAction;
     if (label === "Connection settings") {
-      showPane("settings");
+      settingsGroup = "obs";
+      showPane("settings", true);
+      if (lastSnapshot) renderSettings(lastSnapshot);
       return;
     }
     await window.pywebview.api.hero_action(label);
@@ -2695,9 +2516,10 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
-  const nav = e.target.closest(".settings-nav-item");
+  const nav = e.target.closest(".settings-nav-item[data-group]");
   if (nav) {
     settingsGroup = nav.dataset.group;
+    document.querySelector(".settings-main").scrollTop = 0;
     if (lastSnapshot) renderSettings(lastSnapshot);
     return;
   }
@@ -2862,6 +2684,17 @@ document.addEventListener("contextmenu", async (e) => {
   const row = e.target.closest("[data-promote]");
   if (!row) return;
   e.preventDefault();
+  await promoteApp(row);
+});
+
+/* Which folds are open, so a repaint does not close them. */
+document.addEventListener("toggle", (e) => {
+  const kind = e.target.dataset && e.target.dataset.advanced;
+  if (kind === "game") profileState.open = e.target.open;
+  if (kind === "settings") settingsAdvanced = e.target.open;
+}, true);
+
+async function promoteApp(row) {
   const basename = row.dataset.promote || "";
   const suggested = basename.replace(/\.exe$/i, "");
   let name = suggested;
@@ -2874,16 +2707,16 @@ document.addEventListener("contextmenu", async (e) => {
   }
   await window.pywebview.api.promote_non_game(basename, name);
   await load();
-});
+}
 
 document.addEventListener("focusout", async (e) => {
   const pinput = e.target.closest("[data-profile]");
-  if (pinput && !pinput.classList.contains("listbox")) {
+  if (pinput && pinput.matches("input")) {
     await commitProfile(pinput.dataset.profile);
     return;
   }
   const input = e.target.closest("[data-setting]");
-  if (!input || input.classList.contains("listbox")) return;
+  if (!input || !input.matches("input")) return;
   await commitSetting(input.dataset.setting, input.value);
 });
 
@@ -2894,6 +2727,15 @@ document.addEventListener("input", (e) => {
     paintPalette();
     return;
   }
+  if (e.target.id === "game-search") {
+    gamesState.query = e.target.value;
+    if (lastSnapshot) renderGames(lastSnapshot);
+    return;
+  }
+  if (e.target.matches("[data-game-name]")) {
+    e.target.nextElementSibling.hidden = e.target.value.trim() === profileState.name;
+    return;
+  }
   if (e.target.id === "clip-search") {
     clipState.query = e.target.value;
     if (lastSnapshot) renderClips(lastSnapshot);
@@ -2902,8 +2744,13 @@ document.addEventListener("input", (e) => {
 });
 
 document.addEventListener("change", async (e) => {
-  const lb = e.target.closest(".listbox");
+  const lb = e.target.closest(".listbox, .seg, .scene-pick");
   if (!lb) return;
+  if (lb.id === "clip-game") {
+    clipState.game = lb.value;
+    if (lastSnapshot) renderClips(lastSnapshot);
+    return;
+  }
   if (lb.id === "clip-sort") {
     clipState.sort = lb.value;
     if (lastSnapshot) renderClips(lastSnapshot);

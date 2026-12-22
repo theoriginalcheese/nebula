@@ -174,6 +174,9 @@ def test_toast_sleeps_when_hidden():
         created.append(win)
         return win
 
+    # Building the real class closes every other Nebula's pop-ups, which makes
+    # a Nebula that is running for real quit.
+    nw_mod.reclaim_orphan_windows = lambda *a, **k: []
     old = nw_mod.webview.create_window
     nw_mod.webview.create_window = fake_create
     try:

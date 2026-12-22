@@ -297,7 +297,7 @@ HERO_PAD = 22
 
 HERO_STATES = {
     "recording":   {"eyebrow": "Recording",      "tint": ACCENT, "actions": ("Stop recording", "Pause", "Mark clip")},
-    "watching":    {"eyebrow": "Idle - watching", "tint": None,   "actions": ("Record anyway", "Pause monitoring")},
+    "watching":    {"eyebrow": "Idle - watching", "tint": None,   "actions": ("Record anyway",)},
     "paused":      {"eyebrow": "Paused",          "tint": ACCENT, "actions": ("Resume", "Stop & save")},
     "disconnected": {"eyebrow": "OBS disconnected", "tint": EMBER, "actions": ("Retry now", "Connection settings")},
 }
@@ -590,8 +590,8 @@ SCENES = {
     },
 }
 SCENE_DEFAULT = "hole"
-LAYOUTS = ("bar", "orbit")
-LAYOUT_DEFAULT = "bar"
+LAYOUTS = ("picture", "stones", "orbit")
+LAYOUT_DEFAULT = "picture"
 FONT_DISPLAY = "Bahnschrift"
 
 # ---------------------------------------------------------------------------
