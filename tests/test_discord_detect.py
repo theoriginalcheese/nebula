@@ -96,6 +96,36 @@ def run():
         dd._discord_pids = real_pids
         dd._reset_cache_for_tests()
 
+    # A full-screen stream hides "Voice Connected", so the tree says "no"
+    # in the middle of a call. Discord's open mic and voice output decide.
+    real = (dd._discord_pids, dd._discord_hwnds, dd._uia_call_state,
+            getattr(dd, "_active_audio_pids", None))
+    dd._discord_pids = lambda: {10, 11}
+    dd._discord_hwnds = lambda pids: [(1, "@Orientate - Discord")]
+    try:
+        for label, capture, render, tree, want in (
+            ("full-screen stream is still a call", {10}, {10, 99}, "no", "yes"),
+            ("no Discord audio and no label is no call", set(), {99}, "no", "no"),
+            ("another app's mic is not a call", {99}, {99}, "no", "no"),
+            ("Discord playing a video is not a call", set(), {10}, "no", "no"),
+            ("a voice message is not a call", {10}, set(), "no", "no"),
+            ("mic and sound in different processes is not a call",
+             {10}, {11}, "no", "no"),
+            ("the label alone is still a call", set(), set(), "yes", "yes"),
+            ("unreadable audio is not proof of no call", None, None, "no", "unknown"),
+            ("unreadable audio keeps the label", None, None, "yes", "yes"),
+        ):
+            dd._active_audio_pids = lambda flow, c=capture, r=render: (
+                c if flow == dd._CAPTURE else r)
+            dd._uia_call_state = lambda hwnds, t=tree: t
+            got = dd._probe_call_state()
+            check(label, got == want, got)
+    finally:
+        (dd._discord_pids, dd._discord_hwnds, dd._uia_call_state,
+         dd._active_audio_pids) = real
+        dd._reset_cache_for_tests()
+
+
 
 run()
 passed_all = all(p for _, p, _ in results)

@@ -4,17 +4,22 @@ Used by the monitor to hold a recording across game switches while Anthony is
 in a call with friends — not merely because Discord.exe is open in the
 background (the common case).
 
-Signal (preferred → fallback):
-  1. UI Automation names on Discord's HWNDs that only appear in a live call
+Signals, any one is enough:
+  1. One Discord process holds a microphone and a speaker open at once. That
+     is its voice engine. A full-screen stream hides every label below, and
+     this still sees the call.
+  2. UI Automation names on Discord's HWNDs that only appear in a live call
      ("Voice Connected", "Return to Call", "Leave Call", …).
-  2. Discord window titles that explicitly mention a call / voice connected.
+  3. Discord window titles that explicitly mention a call / voice connected.
 
 No Discord developer app, no OAuth, no new dependencies. comtypes is already
 pulled in by pycaw for AudioKeepAlive.
 
 Honesty rule: return False when Discord is not running, when UIA/title probes
 fail, or when nothing matches. Never invent a call from "Discord is open" or
-from WASAPI peaks alone (YouTube-in-Discord would false-positive).
+from WASAPI peaks alone (YouTube-in-Discord would false-positive). Playback
+without an open microphone, or a microphone without playback (a voice
+message), is not a call.
 
 The voice label's ``CurrentName`` is blank on current Discord builds. The
 name lives on the UIA Name property (30005), so that is what the walk reads.
@@ -110,6 +115,12 @@ _UIA_NAME_PROPERTY = 30005
 _MAX_DEPTH = 30
 _MAX_NODES = 2500
 
+# Core Audio values: EDataFlow, DEVICE_STATE_ACTIVE, AudioSessionStateActive.
+_RENDER = 0
+_CAPTURE = 1
+_DEVICE_STATE_ACTIVE = 1
+_SESSION_ACTIVE = 1
+
 _DISCORD_EXES = frozenset({"discord.exe", "discordptb.exe", "discordcanary.exe"})
 # The Electron client window. Closing Discord to the tray hides this
 # window; it does not minimise it, and the call stays up.
@@ -170,6 +181,65 @@ def _discord_hwnds(pids):
     except Exception:
         return []
     return visible or hidden
+
+
+def _active_audio_pids(flow):
+    """Process ids with a running audio session, or None if unreadable.
+
+    ``flow`` is ``_CAPTURE`` or ``_RENDER``. Every active endpoint is read,
+    because Discord can use a device that is not the Windows default.
+    """
+    ct = _comtypes_mod()
+    if ct is None:
+        return None
+    try:
+        ct.CoInitialize()
+    except Exception:
+        pass
+    try:
+        from pycaw.api.audiopolicy import (
+            IAudioSessionControl2,
+            IAudioSessionManager2,
+        )
+        from pycaw.api.mmdeviceapi import IMMDeviceEnumerator
+        from pycaw.constants import CLSID_MMDeviceEnumerator
+        endpoints = ct.CoCreateInstance(
+            CLSID_MMDeviceEnumerator, IMMDeviceEnumerator,
+            ct.CLSCTX_INPROC_SERVER,
+        ).EnumAudioEndpoints(flow, _DEVICE_STATE_ACTIVE)
+        count = endpoints.GetCount()
+    except Exception:
+        return None
+    pids = set()
+    failed = False
+    for index in range(count):
+        try:
+            sessions = endpoints.Item(index).Activate(
+                IAudioSessionManager2._iid_, ct.CLSCTX_ALL, None,
+            ).QueryInterface(IAudioSessionManager2).GetSessionEnumerator()
+            for number in range(sessions.GetCount()):
+                session = sessions.GetSession(number).QueryInterface(
+                    IAudioSessionControl2)
+                if session.GetState() == _SESSION_ACTIVE:
+                    pids.add(session.GetProcessId())
+        except Exception:
+            # One device unplugged mid-read must not hide the others.
+            failed = True
+    return None if failed and not pids else pids
+
+
+def _audio_call_state(pids):
+    """"yes", "no", or "unknown" from Discord's own open audio streams."""
+    capture = _active_audio_pids(_CAPTURE)
+    if capture is None:
+        return "unknown"
+    talking = capture & set(pids)
+    if not talking:
+        return "no"
+    render = _active_audio_pids(_RENDER)
+    if render is None:
+        return "unknown"
+    return "yes" if talking & render else "no"
 
 
 def _title_says_call(title):
@@ -308,13 +378,20 @@ def _probe_call_state():
         return "unknown"
     if not pids:
         return "no"
+    audio = _audio_call_state(pids)
+    if audio == "yes":
+        return "yes"
     try:
         hwnds = _discord_hwnds(pids)
     except Exception:
         return "unknown"
     if any(_title_says_call(title) for _hwnd, title in hwnds):
         return "yes"
-    return _uia_call_state(hwnds)
+    labels = _uia_call_state(hwnds)
+    # Missing labels do not prove the call is over when audio is unreadable.
+    if labels == "no" and audio == "unknown":
+        return "unknown"
+    return labels
 
 
 def _begin_probe():
