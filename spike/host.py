@@ -444,6 +444,7 @@ class NebulaHost:
         # drop_taskbar_button removes the main window's button, so the hover
         # orbit has nothing of ours to hit-test.
         self._no_taskbar_button = True
+        self._preview_live = False
         self._preview_still_seq = 0
         self._preview_uri = ""
         self._preview_last_fetch = 0.0
@@ -590,9 +591,10 @@ class NebulaHost:
     # Hero still: WebView only (img data-URI). Safe here — unlike Tk canvas,
     # this does not force a window composite. Fetch on the poll thread while
     # recording/paused + window visible; serve cache from the API bridge.
-    _PREVIEW_INTERVAL_S = 2.0
-    _PREVIEW_W = 640
-    _PREVIEW_H = 360
+    _PREVIEW_INTERVAL_S = 0.9
+    _PREVIEW_INTERVAL_PLAYING_S = 3.0   # a game has focus; OBS is busy with it
+    _PREVIEW_W = 960
+    _PREVIEW_H = 540
 
     def preview_still_seq(self):
         """Bump when a new OBS still is available. 0 = none yet (honest empty)."""
@@ -600,13 +602,23 @@ class NebulaHost:
             return int(self._preview_still_seq or 0)
 
     def preview_still(self):
-        """Cached OBS scene still for the hero tile (no live OBS call)."""
+        """Cached OBS scene still for the OBS view (no live OBS call)."""
         with self._state_lock:
             return {
                 "uri": self._preview_uri or "",
                 "seq": int(self._preview_still_seq or 0),
                 "scene": self._scene_name or "",
             }
+
+    def set_preview_live(self, on):
+        """The OBS view opened or closed. Closed costs OBS nothing at all."""
+        with self._state_lock:
+            changed = self._preview_live != bool(on)
+            self._preview_live = bool(on)
+        if not on:
+            self._clear_preview_still()
+        elif changed:
+            self._schedule_poll(0)
 
     def _clear_preview_still(self):
         with self._state_lock:
@@ -615,21 +627,26 @@ class NebulaHost:
             self._preview_last_fetch = 0.0
 
     def _refresh_preview_still(self):
-        """Grab a scaled program-scene still when the hero would show one."""
+        """Grab a scaled program-scene still while the OBS view is open.
+
+        Recording or not: the picture is what OBS is showing, and seeing it
+        before you record is half the point.
+        """
         with self._state_lock:
-            recording = bool(self._is_recording)
+            live = self._preview_live
             visible = bool(self._visible)
             scene = self._scene_name or ""
             last = float(self._preview_last_fetch or 0.0)
-        if not recording:
+        if not live:
+            return
+        if not self.obs or not self.obs.connected:
             self._clear_preview_still()
             return
         if not visible:
             return
-        if not self.obs or not self.obs.connected:
-            return
         now = time.monotonic()
-        if (now - last) < self._PREVIEW_INTERVAL_S:
+        every = self._PREVIEW_INTERVAL_PLAYING_S if self._quiet else self._PREVIEW_INTERVAL_S
+        if (now - last) < every:
             return
         try:
             if not scene:
@@ -651,6 +668,8 @@ class NebulaHost:
         if not isinstance(uri, str) or not uri.startswith("data:image/"):
             return
         with self._state_lock:
+            if not self._preview_live:
+                return              # closed while OBS was answering
             self._preview_uri = uri
             self._preview_still_seq = int(self._preview_still_seq or 0) + 1
             self._preview_last_fetch = now
@@ -1608,7 +1627,7 @@ class NebulaHost:
                 error = exc
                 self._log("[Dial] status refresh failed: %s" % error)
 
-        # Scene still for the WebView hero tile (recording/paused only).
+        # Scene still for the OBS view, only while it is open.
         try:
             self._refresh_preview_still()
         except Exception as exc:

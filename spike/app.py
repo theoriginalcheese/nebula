@@ -20,7 +20,6 @@ The HUD in the bottom right is the answer to 1 and 2. Watch `frame p50`.
 import ctypes
 import base64
 import os
-import random
 import re
 import sys
 import threading
@@ -49,7 +48,7 @@ from obsauto.app_log import (
 )
 from obsauto.classifier import Classifier
 from obsauto.obs_client import OBSClient
-from obsauto.config import CONFIG_FILE, load_config, save_config
+from obsauto.config import CONFIG_FILE, DEFAULTS, load_config, save_config
 from obsauto.gamesync import GameSync, MultiGameSync, NasGameSync
 from obsauto.clip_catalog import ClipCatalog
 from obsauto.offload import Offloader
@@ -99,19 +98,12 @@ LOG_TAG_COLORS = {
     "Audio": "#3DDC84",
 }
 
-# 6.8 dashboard blocks the spike actually renders (no replay pane yet).
-SPIKE_DASH_BLOCKS = ("hero", "stats", "activity")
-SPIKE_DASH_LABELS = {
-    "hero": "Live session",
-    "stats": "Session stats",
-    "activity": "Activity",
+# Palette label overrides for panes. dv.PANE_TITLES names the rail; the
+# palette is allowed to call a page something else ("dashboard" reads as
+# "Session" here). Keys must be real dv.PANES entries.
+_PALETTE_PANE_LABELS = {
+    "dashboard": "Session",
 }
-SPIKE_DEFAULT_GRID = [
-    {"id": "hero", "span": 12},
-    {"id": "stats", "span": 6},
-    {"id": "activity", "span": 12},
-]
-_LEGACY_SPAN = {1: 6, 2: 12}
 
 
 def _apply_sync_folder(config):
@@ -281,31 +273,6 @@ class _GameListSync:
             t.start()
 
 
-def normalise_dashboard_layout(saved):
-    """Defend a hand-edited config — same rules as gui.py ``_saved_grid``."""
-    if not isinstance(saved, list) or not saved:
-        return [dict(it) for it in SPIKE_DEFAULT_GRID]
-    cleaned, seen = [], set()
-    for it in saved:
-        if isinstance(it, str):
-            key, span = it, dv.GRID_COLS
-        else:
-            it = it or {}
-            key = it.get("id") or it.get("name")
-            span = it.get("span", dv.GRID_COLS)
-            span = _LEGACY_SPAN.get(span, span)
-        if key not in SPIKE_DASH_BLOCKS or key in seen:
-            continue
-        if span not in dv.SPANS:
-            span = dv.GRID_COLS
-        cleaned.append({"id": key, "span": dv.GRID_COLS if key == "hero" else span})
-        seen.add(key)
-    for block in SPIKE_DASH_BLOCKS:
-        if block not in seen:
-            cleaned.append({"id": block, "span": dv.GRID_COLS})
-    return cleaned
-
-
 def _proc_tree():
     """This process plus every child.
 
@@ -380,7 +347,6 @@ class Api:
         self._moonlight_proc = None
         self._procs = _proc_tree()
         _sample(self._procs)                 # prime cpu_percent's baseline
-        self.seed = random.randrange(1, 2 ** 31)
         self._classifier = Classifier(on_log=self._api_log)
         self._settings_saved_at = None
         self._update_pending = None
@@ -451,7 +417,6 @@ class Api:
         bg = dict(dv.BACKGROUND)
         bg["motion"] = dict(dv.BACKGROUND_MOTION_UNUSED)
         return {
-            "seed": self.seed,
             "background": bg,
             "hero_states": {k: dict(v) for k, v in dv.HERO_STATES.items()},
             "paused_timer_opacity": dv.PAUSED_TIMER_OPACITY,
@@ -471,16 +436,6 @@ class Api:
                            for k in ("obs_host", "obs_port", "obs_password",
                                      "recording_root", "toggle_hotkey")
                            if k in settings_spec.BY_KEY},
-            },
-            "dashboard": {
-                "blocks": list(SPIKE_DASH_BLOCKS),
-                "labels": dict(SPIKE_DASH_LABELS),
-                "default_grid": [dict(it) for it in SPIKE_DEFAULT_GRID],
-                "cols": dv.GRID_COLS,
-                "gap": dv.GRID_GAP,
-                "spans": list(dv.SPANS),
-                "span_labels": dict(dv.SPAN_LABELS),
-                "layout": self._saved_dashboard_layout(),
             },
         }
 
@@ -601,30 +556,6 @@ class Api:
                 self._api_log("[Setup] Couldn't start monitoring: %s" % exc)
         return {"ok": True}
 
-    def _saved_dashboard_layout(self):
-        for key in ("dashboard_layout", "dashboard_grid"):
-            saved = self.cfg.get(key)
-            if isinstance(saved, list) and saved:
-                return normalise_dashboard_layout(saved)
-        return [dict(it) for it in SPIKE_DEFAULT_GRID]
-
-    def set_dashboard_layout(self, layout):
-        """Persist customise-mode edits to config.json."""
-        if not isinstance(layout, list):
-            return {"ok": False, "error": "layout must be a list"}
-        cleaned = normalise_dashboard_layout(layout)
-        self.cfg["dashboard_layout"] = cleaned
-        self.cfg.pop("dashboard_grid", None)
-        save_config(self.cfg)
-        self._settings_saved_at = time.time()
-        order = " · ".join(
-            "%s:%s" % (it["id"], dv.SPAN_LABELS.get(it["span"], it["span"]))
-            for it in cleaned)
-        self._api_log("[Manual] Dashboard layout saved: %s" % order)
-        return {"ok": True, "layout": cleaned,
-                "saved_at": time.strftime("%H:%M:%S",
-                                           time.localtime(self._settings_saved_at))}
-
     def _api_log(self, message):
         if self._host:
             self._host._log(message)
@@ -675,6 +606,13 @@ class Api:
         if not self._host:
             return {"uri": "", "seq": 0, "scene": ""}
         return self._host.preview_still()
+
+    def set_preview_live(self, on):
+        """The OBS view opened or closed; only fetch pictures while it is open."""
+        if not self._host:
+            return {"ok": False}
+        self._host.set_preview_live(bool(on))
+        return {"ok": True}
 
     def bench(self, seconds=10):
         """Average over a window, which is the only honest way to read CPU."""
@@ -1593,19 +1531,15 @@ class Api:
             value = self.cfg.get(key)
             return value if value in menu else fallback
 
+        motion = pick("appearance_motion", dv.MOTION_MODES, dv.MOTION_DEFAULT)
         return {
-            "accent": pick("appearance_accent", dv.ACCENTS, dv.ACCENT_DEFAULT),
             "density": pick("appearance_density", dv.DENSITIES, dv.DENSITY_DEFAULT),
             "radius": pick("appearance_radius", dv.RADII, dv.RADIUS_DEFAULT),
-            "motion": pick("appearance_motion", dv.MOTION_MODES, dv.MOTION_DEFAULT),
-            "glass": pick("appearance_glass", dv.GLASS_MODES, dv.GLASS_DEFAULT),
-            "glow": pick("appearance_glow", dv.GLOW_MODES, dv.GLOW_DEFAULT),
-            "stars": pick("appearance_stars", dv.STAR_MODES, dv.STAR_DEFAULT),
-            "chrome": pick("appearance_chrome", dv.CHROME_MODES, dv.CHROME_DEFAULT),
-            "orbit": pick("appearance_orbit", dv.ORBIT_MODES, dv.ORBIT_DEFAULT),
+            "motion": motion,
+            "scene": pick("appearance_scene", dv.SCENES, dv.SCENE_DEFAULT),
+            "layout": pick("appearance_layout", dv.LAYOUTS, dv.LAYOUT_DEFAULT),
             "densities": dict(dv.DENSITIES),
             "radii": dict(dv.RADII),
-            "star_mults": dict(dv.STAR_MODES),
         }
 
     def _settings_obs_footer(self):
@@ -2260,8 +2194,12 @@ class Api:
         add = rows.append
 
         for pane in dv.PANES:
-            add(palette_mod.Row("Actions", "Go to %s" % dv.PANE_TITLES.get(pane, pane.title()),
+            add(palette_mod.Row("Actions", "Go to %s" % _PALETTE_PANE_LABELS.get(pane, pane.title()),
                                 ("goto", pane), hint="pane"))
+        # A page the window opens but the rail does not list (dv.PANES stays
+        # the rail's). "activity" is reachable from here and nowhere else.
+        add(palette_mod.Row("Actions", "Go to Activity log",
+                            ("goto", "activity"), hint="pane"))
 
         host = self._host
         state = host.tray_status()["state"] if host else "disconnected"
@@ -2409,7 +2347,9 @@ class Api:
         if ":" in raw:
             pane, group = raw.split(":", 1)
             pane, group = pane.strip(), group.strip()
-        if pane in ("dashboard", "clips", "games", "remote", "macropad", "settings"):
+        # "activity" is a page the window opens but dv.PANES does not list.
+        if pane in ("dashboard", "clips", "games", "remote", "macropad",
+                    "settings", "activity"):
             out = {"pane": pane}
             if group:
                 out["group"] = group
@@ -3635,6 +3575,10 @@ def _slow_sections(timings, limit=4):
 def _settings_display(field, value):
     if field.kind == "bool":
         return "on" if value else "off"
+    # A stored value the menu no longer offers (an old "aurora" motion, say)
+    # shows as the default, which is what appearance() uses for it.
+    if field.group == "appearance" and field.kind == "choice" and value not in field.choices:
+        value = DEFAULTS[field.key]
     rendered = settings_spec.render(field, value)
     if field.key.endswith("_seconds") and rendered != "":
         return "%s s" % rendered

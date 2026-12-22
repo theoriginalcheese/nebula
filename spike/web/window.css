@@ -1,0 +1,317 @@
+/* The window: the live scene, the bar over it, the Session page and the OBS
+ * view. Everything inside the other pages is in app.css.
+ *
+ * One structural device: dither. The same four pixel checker marks the current
+ * page, the storage bar, tonight's recordings and the ring on Stop. No boxes,
+ * no glass; a page is text on the veiled scene. */
+
+:root {
+  --bar-h: 56px;
+  --edge: 40px;
+  --dither: repeating-conic-gradient(var(--p3) 0 25%, transparent 0 50%) 0 0 / 4px 4px;
+}
+
+.tray, .core { position: relative; width: 100%; height: 100%; }
+.core { overflow: hidden; isolation: isolate; background: var(--p0); }
+
+.scene {
+  position: absolute; inset: 0;
+  width: 100%; height: 100%;
+  image-rendering: pixelated;
+}
+.scene[hidden] { display: none; }
+/* Behind a page the scene drops back so rows of text can sit on it. */
+.veil {
+  position: absolute; inset: 0;
+  background: rgb(var(--ground-rgb) / .9);
+  opacity: 0;
+  transition: opacity var(--pane-change-ms) var(--ease);
+  pointer-events: none;
+}
+:root:not([data-page="dashboard"]) .veil { opacity: 1; }
+
+/* --- bar --------------------------------------------------------------- */
+
+.chrome { position: relative; z-index: 1; display: flex; flex-direction: column; height: 100%; }
+.titlebar {
+  position: relative; z-index: 2;
+  flex: 0 0 var(--bar-h);
+  display: flex; align-items: center; gap: 24px;
+  padding: 0 8px 0 var(--edge);
+}
+/* Text on the scene needs somewhere dark to sit, and an edge would draw a box. */
+.titlebar::before {
+  content: "";
+  position: absolute; inset: 0 0 -24px;
+  background: linear-gradient(rgb(var(--ground-rgb) / .8), transparent);
+  pointer-events: none;
+}
+.titlebar > * { position: relative; }
+.no-drag { -webkit-app-region: no-drag; }
+
+.brand { display: flex; align-items: center; gap: 8px; margin-right: 8px; }
+.mark { width: 20px; height: 20px; background: url("mark.webp") center / contain no-repeat; }
+.quiet .mark, .moving .mark { background-image: url("mark.png"); }
+@media (prefers-reduced-motion: reduce) {
+  .mark { background-image: url("mark.png"); }
+}
+.wordmark { font: 600 16px/24px var(--font-display); }
+
+.px { display: block; width: 24px; height: 24px; flex: none; }
+.px svg { display: block; width: 100%; height: 100%; shape-rendering: crispEdges; }
+.tone1 { fill: var(--p1); } .tone2 { fill: var(--p2); }
+.tone3 { fill: var(--p3); } .tone4 { fill: var(--p4); }
+
+.tabs { display: flex; gap: 8px; }
+.page-btn, .bar-btn {
+  position: relative;
+  display: flex; align-items: center; gap: 8px;
+  height: 40px; padding: 0 8px;
+  border: 0; background: none;
+  color: var(--text-secondary);
+  font: 400 14px/20px var(--font-ui);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color var(--hover-ms) var(--ease);
+}
+.page-btn:hover, .bar-btn:hover, .page-btn.is-active, .bar-btn[aria-pressed="true"] { color: var(--text); }
+.page-btn::after, .bar-btn::after {
+  content: "";
+  position: absolute; left: 40px; right: 8px; bottom: 2px; height: 4px;
+  background: var(--dither);
+  transform: scaleX(0); transform-origin: left;
+  transition: transform var(--pane-change-ms) var(--ease);
+}
+.bar-btn.icon-only::after { left: 8px; }
+.page-btn:hover:not(.is-active)::after, .bar-btn:hover::after { transform: scaleX(.3); }
+.page-btn.is-active::after, .bar-btn[aria-pressed="true"]::after { transform: scaleX(1); }
+
+.titlebar-right { display: flex; align-items: center; gap: 8px; min-width: 0; margin-left: auto; }
+.titlebar-right > button { flex: none; }
+.titlebar > .brand, .tabs { flex: none; }
+.conn { display: flex; align-items: center; gap: 8px; min-width: 0; margin-right: 8px; font-size: 13px; color: var(--text-secondary); white-space: nowrap; }
+.conn i, .state .dot { width: 8px; height: 8px; background: var(--text-tertiary); }
+.conn i { flex: none; }
+.conn span { overflow: hidden; text-overflow: ellipsis; }
+/* Session says it in the corner already. */
+[data-page="dashboard"] .conn { display: none; }
+.conn.ok i { background: var(--p3); }
+.conn.live i { background: var(--p3); animation: pulse var(--live-dot-ms) var(--ease) infinite; }
+@keyframes pulse {
+  0%, 100% { opacity: var(--live-dot-a-max); }
+  50%      { opacity: var(--live-dot-a-min); }
+}
+.icon-btn {
+  width: 40px; height: 40px;
+  border: 0; background: none;
+  color: var(--text-secondary);
+  font: 10px/40px "Segoe Fluent Icons", "Segoe MDL2 Assets", sans-serif;
+  cursor: pointer;
+  transition: color var(--hover-ms) var(--ease), background var(--hover-ms) var(--ease);
+}
+.icon-btn:hover { color: var(--text); background: rgb(var(--hairline-rgb) / .08); }
+#btn-close:hover { background: rgb(var(--ember-rgb) / .8); }
+
+/* --- the orbit layout --------------------------------------------------- */
+/* On Session the same page list leaves the bar and sits round the hole. Reach
+   for it and it drops into a labelled row underneath. On other pages it is the
+   bar again, because there the hole is behind the veil. */
+:root[data-layout="orbit"][data-page="dashboard"] {
+  .tabs {
+    --ring: calc(var(--hole-r) * 2.5);
+    position: fixed;
+    left: calc(var(--hole-x) - var(--ring)); top: calc(var(--hole-y) - var(--ring));
+    width: calc(var(--ring) * 2); height: calc(var(--ring) * 2);
+    border-radius: 50%;
+  }
+  /* Holds the hover while the pointer crosses from the ring to the row. */
+  .tabs::before {
+    content: "";
+    position: absolute; left: 50%; top: 60%; width: 480px; height: 56%;
+    transform: translateX(-50%);
+    pointer-events: none;
+  }
+  .tabs:is(:hover, :focus-within)::before { pointer-events: auto; }
+  .page-btn {
+    position: absolute; left: 50%; top: 50%;
+    width: 88px; height: 56px; margin: -28px 0 0 -44px;
+    flex-direction: column; justify-content: center; gap: 4px;
+    transform: rotate(var(--at)) translateX(var(--ring)) rotate(calc(-1 * var(--at)));
+    transition: transform var(--hover-ms) var(--ease), color var(--hover-ms) var(--ease);
+  }
+  .page-btn span { opacity: 0; transition: opacity var(--pane-change-ms) var(--ease); }
+  .page-btn::after { left: 24px; right: 24px; opacity: 0; }
+  .tabs:is(:hover, :focus-within) .page-btn::after { opacity: 1; }
+  .page-btn:nth-child(1) { --at: 150deg; --row: -2; }
+  .page-btn:nth-child(2) { --at: 122deg; --row: -1; }
+  .page-btn:nth-child(3) { --at: 90deg;  --row: 0; }
+  .page-btn:nth-child(4) { --at: 58deg;  --row: 1; }
+  .page-btn:nth-child(5) { --at: 30deg;  --row: 2; }
+  .tabs:is(:hover, :focus-within) .page-btn {
+    transform: translate(calc(var(--row) * 92px), var(--ring));
+  }
+  .tabs:is(:hover, :focus-within) .page-btn span { opacity: 1; }
+}
+
+/* --- pages ------------------------------------------------------------- */
+
+.pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.pane-header {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  padding: 16px var(--edge) 16px;
+}
+[data-page="dashboard"] .pane-header { display: none; }
+.pane-title { font: 300 32px/40px var(--font-display); font-stretch: condensed; }
+.pane-actions { display: flex; align-items: center; gap: 8px; }
+.section-title { font: 600 15px/24px var(--font-ui); color: var(--text); }
+
+/* Groups are held together by space, not by boxes. */
+.card.grow { flex: 1; min-height: 0; display: flex; }
+:where(.card-core) { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 8px; }
+.card-meta { font-size: 13px; color: var(--text-tertiary); }
+
+/* --- Session ------------------------------------------------------------ */
+
+#pane-dashboard { position: static; padding: 0; }
+.cluster {
+  position: absolute; left: var(--edge); bottom: var(--edge);
+  max-width: min(520px, 46vw);
+  display: flex; flex-direction: column; gap: 8px;
+}
+.state { display: flex; align-items: center; gap: 8px; font-size: 14px; line-height: 20px; color: var(--text-secondary); }
+.cluster:is([data-state="recording"]) .dot { background: var(--p3); }
+.cluster[data-state="disconnected"] .dot { background: var(--ember); }
+.source:empty { display: none; }
+.now {
+  font: 300 36px/40px var(--font-display); font-stretch: condensed;
+  text-wrap: balance;
+  overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+}
+.source, .hint { font-size: 14px; line-height: 20px; color: var(--text-secondary); max-width: 44ch; }
+.clock { display: block; margin: 8px 0 8px -4px; image-rendering: pixelated; }
+[data-scene="galaxy"] .clock { image-rendering: auto; }
+.facts { display: flex; gap: 16px; font-size: 14px; line-height: 20px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.facts span:empty { display: none; }
+.hero-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 24px; padding: 12px 0 8px 12px; }
+
+/* The main action is a small eclipse. Its corona is dithered, half open at
+   rest, and closes round it when you reach for it. */
+.eclipse {
+  display: flex; align-items: center; gap: 28px;
+  border: 0; background: none; color: var(--text);
+  font: 300 28px/32px var(--font-display); font-stretch: condensed;
+  cursor: pointer;
+}
+.eclipse i {
+  position: relative; width: 56px; height: 56px; border-radius: 50%;
+  background: var(--p0);
+  box-shadow: 0 0 0 2px var(--p4), 0 0 16px 2px color-mix(in srgb, var(--p3) 55%, transparent);
+}
+.eclipse i::before, .eclipse i::after { content: ""; position: absolute; }
+.eclipse i::before {
+  inset: -12px; border-radius: 50%;
+  background: var(--dither);
+  mask: radial-gradient(circle, transparent 31px, black 32px, transparent 40px);
+  clip-path: inset(0 0 52% 0);
+  transition: clip-path var(--hover-ms) var(--ease);  /* lint-allow: 80px, one button, only on hover */
+}
+.eclipse.is-stop i::after { inset: 20px; background: var(--p3); }
+.eclipse:is(:hover, :focus-visible) i::before { clip-path: inset(0); }
+.eclipse:active i { transform: scale(var(--press-scale)); }
+.text-btn {
+  padding: 8px 0; border: 0; background: none;
+  color: var(--text-secondary); font: 400 14px/20px var(--font-ui);
+  cursor: pointer;
+  transition: color var(--hover-ms) var(--ease);
+}
+.text-btn:hover { color: var(--text); text-decoration: underline; text-underline-offset: 4px; }
+
+/* --- OBS view ----------------------------------------------------------- */
+/* It stands up out of the disc like a page in a pop-up book, under the hole,
+   so both stay in sight. */
+.view {
+  --view-w: min(48vw, calc((100vh - var(--hole-y) - var(--hole-r) * 1.6 - 88px) * 16 / 9));
+  position: absolute; right: var(--edge); bottom: 24px;
+  width: var(--view-w);
+  perspective: 1100px;
+}
+.view[hidden] { display: none; }
+.stand {
+  transform: rotateX(82deg) scale(.4); transform-origin: 50% 100%;
+  opacity: 0;
+  transition: transform calc(var(--hover-ms) * 1.6) var(--ease), opacity var(--pane-change-ms) var(--ease);
+}
+.view.is-up .stand { transform: rotateY(-7deg); opacity: 1; }
+.screen {
+  position: relative; aspect-ratio: 16 / 9;
+  background: rgb(var(--ground-rgb) / .82);
+  box-shadow: 0 0 0 2px var(--p3), 0 0 48px color-mix(in srgb, var(--p3) 28%, transparent);
+  overflow: hidden;
+}
+.screen img, .resolve { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.resolve { display: none; image-rendering: pixelated; }
+.is-resolving img { visibility: hidden; }
+.is-resolving .resolve { display: block; }
+.view-empty { position: absolute; inset: 0; display: grid; place-items: center; padding: 24px; text-align: center; font-size: 14px; color: var(--text-secondary); }
+.has-still .view-empty { display: none; }
+.view-info { display: flex; justify-content: space-between; gap: 16px; padding-top: 12px; min-height: 32px; font-size: 13px; line-height: 20px; color: var(--text-secondary); opacity: 0; transition: opacity var(--pane-change-ms) var(--ease); }
+.view.is-up .view-info { opacity: 1; }
+
+/* --- tonight ------------------------------------------------------------ */
+/* Each recording is a stretch of dither on one long line, so a glance reads as
+   texture and a closer look reads as times. */
+.ribbon {
+  position: relative; height: 56px;
+  background: linear-gradient(rgb(var(--hairline-rgb) / .16), rgb(var(--hairline-rgb) / .16)) 0 100% / 100% 2px no-repeat;
+}
+.blk {
+  position: absolute; bottom: 0; height: 40px; min-width: 4px;
+  background: var(--dither);
+  transition: opacity var(--hover-ms) var(--ease);
+}
+.blk::before {
+  content: ""; position: absolute; inset: 50% 0 0;
+  background: linear-gradient(transparent, var(--p3));
+}
+.ribbon:hover .blk:not(:hover) { opacity: .5; }
+.blk.live::after {
+  content: ""; position: absolute; right: 0; top: -8px; bottom: 0; width: 2px;
+  background: var(--p4);
+  animation: pulse var(--live-dot-ms) var(--ease) infinite;
+}
+.blk-label {
+  position: absolute; left: 0; right: 0; bottom: 100%;
+  font-size: 12px; line-height: 16px; color: var(--text-secondary);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  pointer-events: none;
+}
+.ribbon-mark { position: absolute; bottom: 0; width: 2px; height: 8px; background: rgb(var(--hairline-rgb) / .16); }
+.ribbon-now { position: absolute; bottom: 0; width: 2px; height: 48px; background: var(--text); }
+.ribbon-empty { position: absolute; inset: 0 0 16px; display: grid; place-items: center start; font-size: 14px; color: var(--text-secondary); }
+.ribbon-axis { display: flex; justify-content: space-between; margin-top: 4px; font-size: 12px; color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
+.ribbon-legend { display: flex; flex-wrap: wrap; gap: 4px 24px; margin-top: 8px; }
+.ribbon-legend[hidden] { display: none; }
+.ribbon-legend-row { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-secondary); }
+.ribbon-legend-row i { width: 8px; height: 8px; background: var(--dither); }
+.ribbon-legend-row b { font-weight: 400; color: var(--text); font-variant-numeric: tabular-nums; }
+.ribbon-legend-row em { font-style: normal; color: var(--text-tertiary); }
+
+.tiles { display: flex; flex-wrap: wrap; gap: 8px 40px; margin-top: 16px; }
+.stat { display: flex; align-items: baseline; gap: 8px; }
+.stat .v { font: 300 24px/32px var(--font-display); font-stretch: condensed; }
+.stat .u { margin-left: 4px; font-size: 15px; }
+.stat .k { font-size: 13px; color: var(--text-secondary); }
+
+.forecast { display: grid; gap: 4px; padding: 12px 8px; }
+.forecast-line { font-size: 14px; }
+.forecast-meta { font-size: 12px; color: var(--text-tertiary); }
+.meter { height: 4px; margin-top: 4px; overflow: hidden; background: rgb(var(--hairline-rgb) / .12); }
+.meter span { display: block; width: 100%; height: 100%; background: var(--p3); transform: scaleX(0); transform-origin: left; }
+
+.log { flex: 1; min-height: 0; overflow-y: auto; font-size: 13px; color: var(--text-secondary); }
+.settings-more { margin-top: 16px; }
+.build { font-size: 12px; color: var(--text-tertiary); }
+
+/* First run: nothing up here works until setup is done. */
+:root:has(#setup:not([hidden])) :is(.titlebar .brand, .tabs, .conn, .bar-btn) { visibility: hidden; }

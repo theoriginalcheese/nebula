@@ -1,9 +1,12 @@
 /* Nebula spike - front end.
  *
  * Three jobs:
- *   1. build the backdrop from the BACKGROUND spec Python hands over
+ *   1. switch pages and keep the chrome honest
  *   2. bind real data from the existing obsauto modules
  *   3. measure, because the only reason this spike exists is the numbers
+ *
+ * scene.js draws the background, session.js owns the Session page and tells
+ * the scene what to do, icons.js holds the pixel icons.
  */
 
 const $ = (id) => document.getElementById(id);
@@ -17,18 +20,15 @@ const $ = (id) => document.getElementById(id);
 })();
 
 const PANE_META = {
-  dashboard: { title: "Dashboard", eyebrow: "Live session",
-    actions: [["btn-open-folder", "Open folder"], ["btn-rescan", "Rescan Steam"]] },
-  clips:     { title: "Clips", eyebrow: "Recorded this session",
-    actions: "clips" },
-  games:     { title: "Games", eyebrow: "What the classifier has learned",
-    actions: [["btn-rescan", "Rescan library"]] },
-  remote:    { title: "Remote streaming", eyebrow: "Moonlight · Tailscale",
-    actions: [] },
-  macropad:  { title: "Macropad", eyebrow: "No HID layer",
-    actions: [] },
-  settings:  { title: "Settings", eyebrow: "Writes config.json on blur",
-    actions: [] },
+  dashboard: { title: "Session", actions: [] },
+  clips:     { title: "Clips", actions: "clips" },
+  games:     { title: "Games", actions: [["btn-rescan", "Rescan library"]] },
+  remote:    { title: "Remote streaming", actions: [] },
+  settings:  { title: "Settings", actions: [] },
+  // Reached from Settings and from search, so Settings stays lit in the bar.
+  activity:  { title: "Activity log", tab: "settings",
+    actions: [["btn-log-filter", "All tags"], ["btn-copy-log", "Copy log"]] },
+  macropad:  { title: "Macropad", tab: "settings", actions: [] },
 };
 
 let currentPane = "dashboard";
@@ -45,720 +45,6 @@ let paletteState = { open: false, query: "", index: 0, flat: [], total: 0, group
 let profileState = { basename: "", name: "", profile: null, summary: "", gb: null };
 let pendingGameSelect = "";
 
-/* --- dashboard customise (6.8) ----------------------------------------- */
-
-const HERO_SPAN_LOCK = "Live session is always full width";
-const DASH_TOAST_MS = 6000;
-// Must match .dash-drag-ghost.is-compact in app.css - the drag needs the
-// number before the element has been laid out at it.
-const DASH_GHOST_COMPACT = [200, 44];
-
-let dashMeta = null;
-/* Used when config() has not landed yet. showPane always paints the add-module
-   tile, and that tile reads dashMeta.blocks. A null here used to throw, and
-   the throw sat in the same try as the snapshot poll — so one failed boot
-   call left "Looking for OBS" / "data stuck" on screen until restart.
-   Numbers match obsauto/design_v3.py GRID_COLS / SPANS and SPIKE_DEFAULT_GRID. */
-const DASH_FALLBACK = {
-  blocks: ["hero", "stats", "activity"],
-  labels: { hero: "Live session", stats: "Session stats", activity: "Activity" },
-  default_grid: [
-    { id: "hero", span: 12 },
-    { id: "stats", span: 6 },
-    { id: "activity", span: 12 },
-  ],
-  cols: 12,
-  gap: 16,
-  spans: [6, 8, 12],
-  span_labels: { 6: "½", 8: "⅔", 12: "Full" },
-  layout: [
-    { id: "hero", span: 12 },
-    { id: "stats", span: 6 },
-    { id: "activity", span: 12 },
-  ],
-};
-let dashLayout = [];
-let dashEditing = false;
-let dashLayoutBeforeEdit = null;
-let dashDrag = null;
-let dashKbdHeld = null;
-let dashRecentlyRemoved = null;
-let dashUndoLayout = null;
-let dashToastTimer = null;
-
-function dashBlockEl(id) {
-  return document.querySelector(`.dash-block[data-block="${id}"]`);
-}
-
-function cloneDashLayout(src) {
-  return (src || []).map((it) => ({ id: it.id, span: it.span }));
-}
-
-function spanOf(id) {
-  const it = dashLayout.find((x) => x.id === id);
-  if (!it) return dashMeta ? dashMeta.cols : 12;
-  return id === "hero" ? (dashMeta ? dashMeta.cols : 12) : it.span;
-}
-
-function packGridRows(layout) {
-  const cols = dashMeta.cols;
-  const rows = [];
-  let row = [];
-  let used = 0;
-  for (const item of layout) {
-    let span = item.id === "hero" ? cols : item.span;
-    if (used + span > cols) {
-      rows.push(row);
-      row = [];
-      used = 0;
-    }
-    row.push({ id: item.id, span });
-    used += span;
-  }
-  if (row.length) rows.push(row);
-  return rows;
-}
-
-function flipBlocks(ids) {
-  const grid = $("dash-grid");
-  if (!grid) return;
-  const before = new Map();
-  for (const id of ids) {
-    const el = dashBlockEl(id);
-    if (el) before.set(id, el.getBoundingClientRect());
-  }
-  requestAnimationFrame(() => {
-    for (const id of ids) {
-      const el = dashBlockEl(id);
-      const prev = before.get(id);
-      if (!el || !prev) continue;
-      const next = el.getBoundingClientRect();
-      const dx = prev.left - next.left;
-      const dy = prev.top - next.top;
-      if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) continue;
-      el.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
-      el.style.transition = "none";
-      requestAnimationFrame(() => {
-        el.style.transition = "";
-        el.style.transform = "";
-      });
-    }
-  });
-}
-
-function updateSpanControls() {
-  for (const item of dashLayout) {
-    const el = dashBlockEl(item.id);
-    if (!el) continue;
-    const locked = item.id === "hero";
-    el.style.setProperty("--block-span", String(locked ? dashMeta.cols : item.span));
-    el.querySelectorAll(".dash-span").forEach((btn) => {
-      const s = parseInt(btn.dataset.span, 10);
-      // The hero's full width is a rule, so show it as one. Hiding the segment
-      // made a deliberate constraint look like a missing control.
-      btn.disabled = locked;
-      btn.title = locked ? HERO_SPAN_LOCK : "";
-      btn.classList.toggle("is-active", locked ? s === dashMeta.cols : item.span === s);
-    });
-  }
-}
-
-function reorderDashDom() {
-  const grid = $("dash-grid");
-  if (!grid) return;
-  for (const item of dashLayout) {
-    const el = dashBlockEl(item.id);
-    if (el) grid.appendChild(el);
-  }
-  // The Add module tile is part of the grid, so it has to stay last.
-  const tile = $("dash-add-tile");
-  if (tile) grid.appendChild(tile);
-}
-
-function syncDashBlockVisibility() {
-  if (!dashMeta) return;
-  const placed = new Set(dashLayout.map((it) => it.id));
-  for (const id of dashMeta.blocks || []) {
-    const el = dashBlockEl(id);
-    if (el) el.hidden = !placed.has(id);
-  }
-}
-
-/* Add module belongs in the grid, not the titlebar row.
-
-   It used to be a wrapping chip row inside .pane-header-tools capped at 420px:
-   remove enough modules and it wrapped to a second line, grew the 62px pane
-   header and shoved the title sideways. The one piece of chrome that must
-   never move was the one this reflowed. As a half-width tile in the last grid
-   slot it grows into the space the removed modules just freed. */
-function paintAddModuleTile() {
-  const tile = $("dash-add-tile");
-  if (!tile || !dashMeta) return;
-  const placed = new Set(dashLayout.map((it) => it.id));
-  const missing = (dashMeta.blocks || []).filter((id) => !placed.has(id));
-  if (!missing.length || !dashEditing || currentPane !== "dashboard") {
-    tile.hidden = true;
-    tile.dataset.painted = "";
-    tile.innerHTML = "";
-    return;
-  }
-  tile.hidden = false;
-  tile.style.setProperty("--block-span", String(dashMeta.spans[0] || 6));
-  // applyDashLayout runs on every index change during a drag, and rebuilding
-  // this markup each time threw away the chip the pointer was on. Repaint only
-  // when what it lists actually changes.
-  const signature = missing.join(",") + "|" + (dashRecentlyRemoved || "");
-  if (tile.dataset.painted === signature) return;
-  tile.dataset.painted = signature;
-  tile.innerHTML = `<span class="eyebrow">Add module</span>
-    <div class="dash-add-chips">` +
-    missing.map((id) => {
-      const recent = id === dashRecentlyRemoved;
-      const label = dashMeta.labels[id] || id;
-      return `<button class="dash-add-chip no-drag${recent ? " is-recent" : ""}" type="button"
-        data-add="${esc(id)}" title="Drag into place, or click to add">${esc(label)}</button>`;
-    }).join("") + `</div>
-    <span class="dash-add-hint">Drag one into the grid to place it</span>`;
-}
-
-/* One region, one whole sentence at a time. Keyboard reordering is invisible
-   without it - the strip had a focus ring and nothing to announce. */
-function dashAnnounce(text) {
-  const live = $("dash-live");
-  if (live) live.textContent = text;
-}
-
-function dashPositionText(id) {
-  const i = dashLayout.findIndex((it) => it.id === id);
-  const label = (dashMeta.labels || {})[id] || id;
-  const span = spanOf(id);
-  const width = (dashMeta.span_labels || {})[span] || `${span} of ${dashMeta.cols}`;
-  return `${label}, position ${i + 1} of ${dashLayout.length}, ${width} width`;
-}
-
-/* Where a block lands is arithmetic, not something to discover by mutating the
-   live layout and reading it back. The old measureBlockRect() did the latter:
-   two full DOM reorders plus two forced synchronous layouts for one marker
-   position - the Tk "any change costs a composite" problem, rebuilt in a
-   browser. Measure the column width and the block heights once at drag start,
-   then answer every later question from packGridRows() and a few adds. */
-function dashGridMetrics() {
-  const grid = $("dash-grid");
-  const pane = $("pane-dashboard");
-  if (!grid || !pane || !dashMeta) return null;
-  const cols = dashMeta.cols;
-  const gr = grid.getBoundingClientRect();
-  const pr = pane.getBoundingClientRect();
-  const cs = getComputedStyle(grid);
-  const gap = parseFloat(cs.columnGap) || 0;
-  const rowGap = parseFloat(cs.rowGap) || gap;
-  const heights = new Map();
-  for (const it of dashLayout) {
-    const el = dashBlockEl(it.id);
-    if (el) heights.set(it.id, el.getBoundingClientRect().height);
-  }
-  return {
-    left: gr.left - pr.left,
-    top: gr.top - pr.top,
-    // The pane's own origin, so converting a client point to pane coordinates
-    // during the drag is subtraction rather than a getBoundingClientRect() -
-    // which, right after a DOM reorder, is a forced synchronous layout on
-    // every single pointermove.
-    paneLeft: pr.left,
-    paneTop: pr.top,
-    colW: (gr.width - gap * (cols - 1)) / cols,
-    gap,
-    rowGap,
-    heights,
-  };
-}
-
-/* An ordered layout -> the row bands and the box of every block in it, in pane
-   coordinates. Pure: it reads nothing from the DOM. */
-function dashRowBoxes(layout, m) {
-  const rows = [];
-  let y = 0;
-  for (const packed of packGridRows(layout)) {
-    let col = 0;
-    let rowH = 0;
-    const items = [];
-    for (const it of packed) {
-      const h = m.heights.get(it.id) || 0;
-      items.push({
-        id: it.id,
-        left: m.left + col * (m.colW + m.gap),
-        width: it.span * m.colW + (it.span - 1) * m.gap,
-        height: h,
-      });
-      col += it.span;
-      if (h > rowH) rowH = h;
-    }
-    rows.push({ top: m.top + y, height: rowH, items });
-    y += rowH + m.rowGap;
-  }
-  return rows;
-}
-
-function applyDashLayout(layout, opts) {
-  opts = opts || {};
-  const prevIds = dashLayout.map((it) => it.id);
-  dashLayout = cloneDashLayout(layout);
-  reorderDashDom();
-  syncDashBlockVisibility();
-  updateSpanControls();
-  paintAddModuleTile();
-  if (opts.animate !== false) {
-    const moved = dashLayout.map((it) => it.id).filter((id) => prevIds.includes(id));
-    flipBlocks(moved);
-  }
-}
-
-function buildGridOverlay() {
-  const host = $("dash-grid-overlay");
-  if (!host || host.childElementCount) return;
-  const cols = dashMeta ? dashMeta.cols : 12;
-  host.innerHTML = Array.from({ length: cols }, () => "<span></span>").join("");
-}
-
-function setDashEditing(on, commit) {
-  const pane = $("pane-dashboard");
-  const btn = $("btn-customise");
-  if (!pane) return;
-  const was = dashEditing;
-  dashEditing = on;
-  if (on && !was) dashLayoutBeforeEdit = cloneDashLayout(dashLayout);
-  pane.classList.toggle("is-editing", on);
-  if (btn) {
-    btn.textContent = on ? "Done" : "Customise";
-    btn.classList.toggle("is-active", on);
-  }
-  pane.querySelectorAll(".dash-chrome").forEach((el) => {
-    if (on) el.removeAttribute("hidden");
-    else el.setAttribute("hidden", "");
-  });
-  const overlay = $("dash-grid-overlay");
-  if (overlay) overlay.classList.toggle("is-visible", on);
-  if (was === on) return;
-  if (!on) {
-    const before = cloneDashLayout(dashLayoutBeforeEdit || dashLayout);
-    const layout = commit === false ? before : cloneDashLayout(dashLayout);
-    dashDragCleanup();
-    if (dashKbdHeld) {
-      const held = dashBlockEl(dashKbdHeld);
-      if (held) held.classList.remove("is-kbd-held");
-      dashKbdHeld = null;
-    }
-    dashRecentlyRemoved = null;
-    applyDashLayout(layout, { animate: true });
-    if (commit !== false) {
-      persistDashLayout();
-      // Commit is the only visible exit, so it must be reversible. Without
-      // this an accidental change was unrecoverable and nobody explored.
-      if (!sameDashLayout(before, layout)) {
-        dashUndoLayout = before;
-        showDashToast("Layout saved", true);
-      }
-    } else {
-      dashUndoLayout = null;
-      hideDashToast();
-      dashAnnounce("Customise cancelled, layout restored");
-    }
-  } else {
-    buildGridOverlay();
-    hideDashToast();
-    applyDashLayout(dashLayout, { animate: false });
-    dashAnnounce("Customise mode. Tab to a module, Space to pick it up, "
-      + "arrows to move it, Shift and arrows to resize, Delete to remove it.");
-  }
-  paintAddModuleTile();
-}
-
-function sameDashLayout(a, b) {
-  if (a.length !== b.length) return false;
-  return a.every((it, i) => it.id === b[i].id && it.span === b[i].span);
-}
-
-/* Reset is the other half of "the mode stops being scary": a way back to the
-   shipped arrangement that does not depend on remembering what you changed. */
-function resetDashLayout() {
-  if (!dashEditing || !dashMeta) return;
-  applyDashLayout(cloneDashLayout(dashMeta.default_grid || []));
-  dashRecentlyRemoved = null;
-  dashAnnounce("Layout reset to the default arrangement");
-}
-
-function showDashToast(text, undo) {
-  const host = $("dash-toast");
-  if (!host) return;
-  host.innerHTML = `<span>${esc(text)}</span>` +
-    (undo ? `<button class="dash-toast-undo no-drag" type="button" id="dash-undo">Undo</button>` : "");
-  host.hidden = false;
-  requestAnimationFrame(() => host.classList.add("is-in"));
-  dashAnnounce(undo ? `${text}. Undo is available for six seconds.` : text);
-  if (dashToastTimer) clearTimeout(dashToastTimer);
-  dashToastTimer = setTimeout(hideDashToast, DASH_TOAST_MS);
-}
-
-function hideDashToast() {
-  const host = $("dash-toast");
-  if (dashToastTimer) { clearTimeout(dashToastTimer); dashToastTimer = null; }
-  if (!host || host.hidden) return;
-  host.classList.remove("is-in");
-  host.hidden = true;
-  host.innerHTML = "";
-}
-
-function undoDashLayout() {
-  if (!dashUndoLayout) return;
-  applyDashLayout(cloneDashLayout(dashUndoLayout));
-  dashUndoLayout = null;
-  persistDashLayout();
-  hideDashToast();
-  dashAnnounce("Layout change undone");
-}
-
-async function persistDashLayout() {
-  try {
-    await window.pywebview.api.set_dashboard_layout(dashLayout);
-  } catch (e) {
-    fail("dashboard", e);
-  }
-}
-
-function toggleCustomise() {
-  if (dashEditing) setDashEditing(false, true);
-  else setDashEditing(true);
-}
-
-function cancelCustomise() {
-  if (!dashEditing) return;
-  if (dashDrag) {
-    dashDragCleanup();
-    return;
-  }
-  setDashEditing(false, false);
-}
-
-function setBlockSpan(id, span) {
-  if (!dashEditing || id === "hero" || !dashMeta.spans.includes(span)) return;
-  const layout = cloneDashLayout(dashLayout);
-  const it = layout.find((x) => x.id === id);
-  if (!it || it.span === span) return;
-  it.span = span;
-  applyDashLayout(layout);
-}
-
-function removeDashBlock(id) {
-  if (!dashEditing || dashLayout.length <= 1) return;
-  if (dashKbdHeld === id) setKbdHeld(null);
-  dashRecentlyRemoved = id;
-  applyDashLayout(dashLayout.filter((it) => it.id !== id));
-  dashAnnounce(`${(dashMeta.labels || {})[id] || id} removed. `
-    + `Restore it from Add module.`);
-}
-
-function addDashBlock(id) {
-  if (!dashEditing || dashLayout.some((it) => it.id === id)) return;
-  if (dashRecentlyRemoved === id) dashRecentlyRemoved = null;
-  applyDashLayout(dashLayout.concat([{ id, span: dashMeta.cols }]));
-}
-
-/* Row band first, then column within it.
-
-   The previous test counted a block as "past" if the cursor was below its
-   vertical midpoint OR right of its horizontal one, with the second clause
-   guarded by `abs(cy - mid) < height / 2` - which is true for any cursor
-   inside the block at all, so the guard did nothing and the two clauses ORed
-   together. For two half-width modules sharing a row the resulting index was
-   not monotonic in cursor position: the placeholder flipped back and forth and
-   the drop landed a slot off. */
-function dropIndexFor(dragId, cx, cy) {
-  const m = (dashDrag && dashDrag.metrics) || dashGridMetrics();
-  if (!m) return 0;
-  const x = cx - m.paneLeft;
-  const y = cy - m.paneTop;
-  // The resting blocks are the layout without the one in hand - the index is
-  // an insertion point into exactly that list.
-  const rest = dashLayout.filter((it) => it.id !== dragId);
-  const rows = dashRowBoxes(rest, m);
-  let seen = 0;
-  for (let r = 0; r < rows.length; r++) {
-    const row = rows[r];
-    const below = y >= row.top + row.height;
-    if (below && r < rows.length - 1) {
-      seen += row.items.length;
-      continue;          // in the gap, or further down: try the next band
-    }
-    if (below) return rest.length;                       // past the last row
-    let n = 0;
-    for (const it of row.items) {
-      if (x > it.left + it.width / 2) n += 1;
-    }
-    return seen + n;
-  }
-  return rest.length;
-}
-
-function layoutWithDraggedAt(dragId, index) {
-  const layout = dashLayout.filter((it) => it.id !== dragId);
-  layout.splice(index, 0, { id: dragId, span: spanOf(dragId) });
-  return layout;
-}
-
-function dashDragCleanup() {
-  const ghost = $("dash-drag-ghost");
-  if (ghost) {
-    ghost.hidden = true;
-    ghost.innerHTML = "";
-    ghost.style.transform = "";
-  }
-  setDashDragging(false);
-  if (dashDrag && dashDrag.id) {
-    const el = dashBlockEl(dashDrag.id);
-    if (el) el.classList.remove("is-drag-src");
-  }
-  dashDrag = null;
-}
-
-function setDashDragging(on) {
-  const pane = $("pane-dashboard");
-  if (pane) pane.classList.toggle("is-dragging", on);
-}
-
-/* A stand-in, not a copy. The old ghost deep-cloned .dash-body-wrap - clip
-   thumbnails, log rows and all - on every grab. What the user is aiming is a
-   rectangle with a name on it, so that is what follows the cursor.
-   Size goes through custom properties rather than style.width: it is one write
-   at grab time either way, but it keeps the layout-property rule honest. */
-function paintDragGhost(ghost, id, rect, compact) {
-  ghost.innerHTML =
-    `<span class="dash-ghost-label">${esc((dashMeta.labels || {})[id] || id)}</span>`;
-  // A module dragged out of Add module is full width and as tall as its
-  // content, and a 984px slab hanging off the cursor tells you nothing you
-  // cannot already see: the dashed slot in the grid is showing you the real
-  // footprint. So the thing under the finger stays the size of the chip.
-  ghost.classList.toggle("is-compact", !!compact);
-  ghost.style.setProperty("--ghost-w", compact ? "" : `${rect.width}px`);
-  ghost.style.setProperty("--ghost-h", compact ? "" : `${rect.height}px`);
-}
-
-function startDashDrag(id, clientX, clientY, opts) {
-  if (!dashEditing) return;
-  const el = dashBlockEl(id);
-  const ghost = $("dash-drag-ghost");
-  if (!el || !ghost) return;
-  opts = opts || {};
-  dashDragCleanup();
-  const r = el.getBoundingClientRect();
-  dashDrag = {
-    id,
-    // A module picked up from the grid keeps the grip under the finger. One
-    // dragged out of Add module was never under the finger to begin with, so
-    // its compact stand-in rides centred on it instead.
-    offsetX: opts.centreGhost ? DASH_GHOST_COMPACT[0] / 2 : clientX - r.left,
-    offsetY: opts.centreGhost ? DASH_GHOST_COMPACT[1] / 2 : clientY - r.top,
-    index: dashLayout.findIndex((it) => it.id === id),
-    metrics: dashGridMetrics(),          // measured once, while nothing has moved
-  };
-  // The block keeps its box and stays in the grid - it is the placeholder.
-  // Removing it (display:none) put the aiming picture and the resulting one in
-  // two different layouts, and snapped everything below it with no animation.
-  el.classList.add("is-drag-src");
-  setDashDragging(true);
-  paintDragGhost(ghost, id, r, opts.centreGhost);
-  ghost.hidden = false;
-  moveDashDrag(clientX, clientY);
-}
-
-function moveDashDrag(clientX, clientY) {
-  if (!dashDrag) return;
-  const ghost = $("dash-drag-ghost");
-  if (ghost) {
-    ghost.style.transform =
-      `translate3d(${clientX - dashDrag.offsetX}px, ${clientY - dashDrag.offsetY}px, 0) rotate(var(--drag-rotate))`;
-  }
-  const idx = dropIndexFor(dashDrag.id, clientX, clientY);
-  if (idx === dashDrag.index) return;
-  dashDrag.index = idx;
-  // One layout, one truth: the placeholder is the real block moving, so the
-  // picture being aimed at and the one that lands are the same array.
-  applyDashLayout(layoutWithDraggedAt(dashDrag.id, idx));
-}
-
-function finishDashDrag() {
-  // dashLayout already holds the block at the drop index - the placeholder was
-  // never a separate thing to reconcile.
-  if (dashDrag) dashDragCleanup();
-}
-
-/* One gesture for both "move this module" and "place this new one".
- *
- * Nothing happens until the pointer has actually travelled, so a tap on an Add
- * module chip still just drops the module in at the end - the quick path - and
- * a drag places it where you let go. Same distinction a home screen makes
- * between tapping an app and dragging it out of the library. */
-const DASH_DRAG_SLOP = 4;
-
-function beginDashPointerDrag(e, id, opts) {
-  opts = opts || {};
-  const host = e.currentTarget === document ? e.target : e.currentTarget;
-  const startX = e.clientX;
-  const startY = e.clientY;
-  let started = false;
-  try { host.setPointerCapture(e.pointerId); } catch (_) { /* already gone */ }
-
-  const begin = () => {
-    if (opts.insert) {
-      const layout = cloneDashLayout(dashLayout);
-      layout.splice(dropIndexFor(id, startX, startY), 0,
-                    { id, span: dashMeta.cols });
-      if (dashRecentlyRemoved === id) dashRecentlyRemoved = null;
-      applyDashLayout(layout, { animate: false });
-    }
-    startDashDrag(id, startX, startY, { centreGhost: !!opts.insert });
-    started = !!dashDrag;
-  };
-
-  const move = (ev) => {
-    if (!started) {
-      if (Math.abs(ev.clientX - startX) < DASH_DRAG_SLOP &&
-          Math.abs(ev.clientY - startY) < DASH_DRAG_SLOP) return;
-      begin();
-      if (!started) return;
-    }
-    moveDashDrag(ev.clientX, ev.clientY);
-  };
-
-  const up = (ev) => {
-    host.removeEventListener("pointermove", move);
-    host.removeEventListener("pointerup", up);
-    host.removeEventListener("pointercancel", up);
-    try { host.releasePointerCapture(ev.pointerId); } catch (_) { /* fine */ }
-    if (started) {
-      finishDashDrag();
-      dashAnnounce(dashPositionText(id));
-    } else if (opts.insert) {
-      addDashBlock(id);
-    }
-  };
-
-  host.addEventListener("pointermove", move);
-  host.addEventListener("pointerup", up);
-  host.addEventListener("pointercancel", up);
-}
-
-function initDashboard(cfg) {
-  const dash = (cfg && cfg.dashboard) || DASH_FALLBACK;
-  dashMeta = dash;
-  dashLayout = cloneDashLayout(dash.layout || dash.default_grid || []);
-  applyDashLayout(dashLayout, { animate: false });
-}
-
-function moveKbdHeld(delta) {
-  if (!dashKbdHeld) return;
-  const ids = dashLayout.map((it) => it.id);
-  const i = ids.indexOf(dashKbdHeld);
-  if (i < 0) return;
-  const j = Math.max(0, Math.min(ids.length - 1, i + delta));
-  if (j === i) return;
-  const layout = cloneDashLayout(dashLayout);
-  const [item] = layout.splice(i, 1);
-  layout.splice(j, 0, item);
-  applyDashLayout(layout);
-  dashAnnounce(dashPositionText(dashKbdHeld));
-}
-
-/* Shift + arrow steps through dashMeta.spans rather than needing the mouse to
-   reach a 30px segment. */
-function stepKbdSpan(delta) {
-  if (!dashKbdHeld || dashKbdHeld === "hero") {
-    if (dashKbdHeld === "hero") dashAnnounce(HERO_SPAN_LOCK);
-    return;
-  }
-  const spans = dashMeta.spans || [];
-  const i = spans.indexOf(spanOf(dashKbdHeld));
-  const j = Math.max(0, Math.min(spans.length - 1, (i < 0 ? 0 : i) + delta));
-  if (j === i) return;
-  setBlockSpan(dashKbdHeld, spans[j]);
-  dashAnnounce(dashPositionText(dashKbdHeld));
-}
-
-function setKbdHeld(id) {
-  const prev = dashKbdHeld;
-  if (prev) {
-    const el = dashBlockEl(prev);
-    if (el) el.classList.remove("is-kbd-held");
-  }
-  dashKbdHeld = id;
-  if (id) {
-    const el = dashBlockEl(id);
-    if (el) el.classList.add("is-kbd-held");
-    dashAnnounce(`Picked up ${dashPositionText(id)}`);
-  } else if (prev) {
-    dashAnnounce(`Dropped ${dashPositionText(prev)}`);
-  }
-  setDashDragging(!!id);
-}
-
-function wireDashCustomise() {
-  buildGridOverlay();
-
-  // In customise mode the whole module is the handle, the way an icon is on a
-  // home screen in jiggle mode - not a 26px strip you have to find first. The
-  // strip stays as the affordance and as the keyboard target, and its grip is
-  // a real <button> so it has a role and a name without inventing one. The
-  // span and close controls are siblings of that button, not children: a
-  // button inside a button is not a thing.
-  document.addEventListener("pointerdown", (e) => {
-    if (!dashEditing || e.button !== 0) return;
-
-    const chip = e.target.closest(".dash-add-chip");
-    if (chip) {
-      e.preventDefault();
-      beginDashPointerDrag(e, chip.dataset.add, { insert: true });
-      return;
-    }
-    if (e.target.closest(".dash-span, .dash-strip-close")) return;
-    const block = e.target.closest(".dash-block");
-    if (!block || block.hidden) return;
-    e.preventDefault();
-    const grip = e.target.closest(".dash-strip-grip");
-    if (grip) grip.focus();          // preventDefault would have skipped it
-    beginDashPointerDrag(e, block.dataset.block);
-  });
-
-  document.addEventListener("click", (e) => {
-    if (e.target.closest("#dash-undo")) {
-      undoDashLayout();
-      return;
-    }
-    if (!dashEditing) return;
-    if (e.target.closest("#btn-reset-layout")) {
-      resetDashLayout();
-      return;
-    }
-    const spanBtn = e.target.closest(".dash-span");
-    if (spanBtn) {
-      if (spanBtn.disabled) return;
-      const block = spanBtn.closest(".dash-block");
-      if (block) setBlockSpan(block.dataset.block, parseInt(spanBtn.dataset.span, 10));
-      return;
-    }
-    const close = e.target.closest(".dash-strip-close");
-    if (close) {
-      const block = close.closest(".dash-block");
-      if (block) removeDashBlock(block.dataset.block);
-      return;
-    }
-    // Keyboard activation of a chip arrives here as a click with no pointer
-    // sequence behind it. The pointer path handles taps itself, and
-    // addDashBlock refuses a module that is already placed, so the overlap is
-    // a no-op rather than a double insert.
-    const add = e.target.closest("[data-add]");
-    if (add) addDashBlock(add.dataset.add);
-  });
-}
-
 const PROFILE_ENCODERS = {
   "obs_x264": "x264 (CPU)",
   "nvenc_h264": "NVENC H.264",
@@ -770,234 +56,12 @@ const PROFILE_ENCODERS = {
 const PROFILE_FPS = [24, 30, 48, 60, 120, 144];
 const PROFILE_INHERIT = "Inherit default";
 
-/* --- seeded RNG -------------------------------------------------------- */
-function mulberry32(a) {
-  return function () {
-    a |= 0; a = (a + 0x6D2B79F5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-let rnd = mulberry32(1);
-const rand = (lo, hi) => lo + rnd() * (hi - lo);
-
-/* --- backdrop ---------------------------------------------------------- */
-
-const HUE = { accent: "var(--accent-rgb)", deep: "99 84 214", ember: "var(--ember-rgb)" };
+/* --- helpers ----------------------------------------------------------- */
 
 function cssNum(name, fallback) {
   const v = parseFloat(getComputedStyle(document.documentElement).getPropertyValue(name));
   return Number.isFinite(v) ? v : fallback;
 }
-
-function cssRgb(kind) {
-  if (kind === "deep") return "99, 84, 214";
-  const raw = getComputedStyle(document.documentElement)
-    .getPropertyValue(`--${kind}-rgb`).trim();
-  return raw.replace(/\s+/g, ", ");
-}
-
-function bakeAurora(aurora, wisps, W, H, bg) {
-  /* Ten live filter:blur() layers measured ~42% integrated GPU. Bake once to a
-   * bitmap and drift that single sheet instead — same per-launch seed, one
-   * composited layer, transform-only motion after rasterise. */
-  aurora.innerHTML = "";
-  wisps.innerHTML = "";
-  const canvas = document.createElement("canvas");
-  canvas.width = W;
-  canvas.height = H;
-  const ctx = canvas.getContext("2d");
-  const fade = cssNum("--blob-fade-at", 68) / 100;
-  const kinds = ["accent", "deep", "ember"];
-
-  const paintEllipse = (kind, w, h, left, top, blurPx, alphaPrefix) => {
-    const a = cssNum(`--${alphaPrefix}-${kind}`, 0.2);
-    const cx = left + w / 2;
-    const cy = top + h / 2;
-    const r = Math.max(w, h) / 2;
-    ctx.save();
-    ctx.filter = `blur(${blurPx}px)`;
-    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
-    const rgb = cssRgb(kind);
-    g.addColorStop(0, `rgba(${rgb}, ${a})`);
-    g.addColorStop(fade, `rgba(${rgb}, 0)`);
-    g.addColorStop(1, `rgba(${rgb}, 0)`);
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.ellipse(cx, cy, w / 2, h / 2, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  };
-
-  for (let i = 0; i < bg.blobs_per_surface; i++) {
-    const kind = kinds[i % kinds.length];
-    paintEllipse(
-      kind,
-      W * rand(bg.blob_size_w[0], bg.blob_size_w[1]),
-      H * rand(bg.blob_size_h[0], bg.blob_size_h[1]),
-      rand(-0.15, 0.85) * W,
-      rand(-0.25, 0.6) * H,
-      rand(bg.blob_blur_px[0], bg.blob_blur_px[1]),
-      "blob-a",
-    );
-  }
-
-  for (let i = 0; i < bg.wisp_count; i++) {
-    const kind = kinds[i % kinds.length];
-    const w = W * rand(bg.wisp_size_w[0], bg.wisp_size_w[1]);
-    const h = H * rand(bg.wisp_size_h[0], bg.wisp_size_h[1]);
-    const left = rand(-0.2, 0.9) * W;
-    const top = rand(-0.1, 0.95) * H;
-    const blurPx = h * bg.wisp_blur_frac;
-    const angle = rand(bg.wisp_angle[0], bg.wisp_angle[1]) * Math.PI / 180;
-    ctx.save();
-    ctx.translate(left + w / 2, top + h / 2);
-    ctx.rotate(angle);
-    paintEllipse(kind, w, h, -w / 2, -h / 2, blurPx, "wisp-a");
-    ctx.restore();
-  }
-
-  const sheet = document.createElement("div");
-  sheet.className = "aurora-sheet";
-  sheet.style.backgroundImage = `url(${canvas.toDataURL("image/png")})`;
-  const travel = bg.motion.blob_travel_pct / 100;
-  sheet.style.setProperty("--dx", (rand(-travel, travel) * W).toFixed(1) + "px");
-  sheet.style.setProperty("--dy", (rand(-travel, travel) * H).toFixed(1) + "px");
-  sheet.style.setProperty("--cycle",
-    rand(bg.motion.blob_cycle_s[0], bg.motion.blob_cycle_s[1]).toFixed(0) + "s");
-  sheet.style.setProperty("--delay", (-rand(0, 40)).toFixed(0) + "s");
-  aurora.appendChild(sheet);
-}
-
-let backdropState = { bg: null, seed: 0, starMult: 1 };
-
-function bakeStarLayers(bg, W, H, mult) {
-  const STAR_RGB = "198, 190, 255";
-  const density = Math.max(8, Math.round((bg.star_density || 80) * mult));
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const mkLayer = (el, count, sizeRange, alphaRange, bright) => {
-    if (!el) return;
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(W * dpr));
-    canvas.height = Math.max(1, Math.round(H * 2 * dpr));
-    const ctx = canvas.getContext("2d");
-    ctx.scale(dpr, dpr);
-    const dot = (x, y, blur, alpha) => {
-      ctx.save();
-      ctx.fillStyle = `rgba(${STAR_RGB}, ${alpha})`;
-      ctx.shadowColor = ctx.fillStyle;
-      ctx.shadowBlur = blur;
-      ctx.fillRect(x, y, 1, 1);
-      ctx.restore();
-    };
-    for (let i = 0; i < count; i++) {
-      const x = rand(0, W);
-      const y = rand(0, H);
-      const s = rand(sizeRange[0], sizeRange[1]);
-      const isBright = bright && i % bg.star_bright_every === 0;
-      const a = isBright ? bg.star_bright_alpha : rand(alphaRange[0], alphaRange[1]);
-      const blur = s / 2;
-      dot(x, y, blur, a);
-      dot(x, y + H, blur, a);
-      if (isBright) {
-        const g = bg.star_glint_px;
-        const ga = bg.star_glint_alpha * a;
-        for (const [dx, dy] of [[g, 0], [-g, 0], [0, g], [0, -g]]) {
-          dot(x + dx, y + dy, 0, ga);
-          dot(x + dx, y + H + dy, 0, ga);
-        }
-      }
-    }
-    el.replaceChildren();
-    el.style.backgroundImage = `url(${canvas.toDataURL("image/png")})`;
-  };
-
-  mkLayer($("stars-near"), density,
-          bg.star_size_near, bg.star_alpha_near, true);
-  mkLayer($("stars-far"), Math.round(density * 0.75),
-          [0.6, bg.star_size_far_max], [0.14, bg.star_alpha_far_max], false);
-}
-
-function rebakeStars() {
-  const { bg, seed, starMult } = backdropState;
-  if (!bg) return;
-  rnd = mulberry32(seed ^ Math.round(starMult * 1000));
-  const core = document.querySelector(".core");
-  const W = core.clientWidth || 1268;
-  const H = core.clientHeight || 796;
-  bakeStarLayers(bg, W, H, starMult);
-  if (backdropHeld) holdBackdropGpu(true);
-}
-
-function buildBackdrop(bg, seed) {
-  /* Measurement switches - see the note in app.css. */
-  const q = new URLSearchParams(location.search);
-  if (q.get("nowind") === "1") document.documentElement.classList.add("nowind");
-  if (q.get("nosheet") === "1") document.documentElement.classList.add("nosheet");
-
-  rnd = mulberry32(seed);
-  const core = document.querySelector(".core");
-  const W = core.clientWidth || 1268;
-  const H = core.clientHeight || 796;
-
-  bakeAurora($("aurora"), $("wisps"), W, H, bg);
-  backdropState = { bg, seed, starMult: backdropState.starMult || 1 };
-  bakeStarLayers(bg, W, H, backdropState.starMult);
-  // A hidden boot must not keep the bitmaps it just decoded.
-  if (document.documentElement.classList.contains("asleep") || backdropHeld) {
-    holdBackdropGpu(true);
-  }
-}
-
-/* --- pointer spotlight ------------------------------------------------- */
-
-function ensureSpots() {
-  document.querySelectorAll(".card, .tile").forEach((el) => {
-    // Inside the frosted core, above the blur. A spot behind the core is
-    // part of what backdrop-filter samples, so moving it re-blurs the card
-    // on every pointer event and the transparent WebView flashes.
-    const host = el.querySelector(":scope > .card-core, :scope > .tile-core") || el;
-    if (!host.querySelector(":scope > .spot")) {
-      const s = document.createElement("div");
-      s.className = "spot";
-      host.prepend(s);
-    }
-  });
-}
-
-function wirePointer(_leanPx) {
-  let raf = 0, px = 0, py = 0, lit = null;
-
-  document.addEventListener("pointermove", (e) => {
-    if (document.documentElement.classList.contains("asleep")) return;
-    px = e.clientX; py = e.clientY;
-    const card = e.target.closest(".card, .tile");
-    if (card !== lit) {
-      if (lit) lit.classList.remove("lit");
-      if (card) card.classList.add("lit");
-      lit = card;
-    }
-    if (raf) return;
-    raf = requestAnimationFrame(() => {
-      raf = 0;
-      if (!lit) return;
-      const spot = lit.querySelector(".spot");
-      if (spot) {
-        const box = spot.offsetParent || lit;
-        const r = box.getBoundingClientRect();
-        spot.style.transform =
-          `translate3d(${(px - r.left).toFixed(1)}px, ${(py - r.top).toFixed(1)}px, 0)`;
-      }
-    });
-  });
-
-  document.addEventListener("pointerleave", () => {
-    if (lit) { lit.classList.remove("lit"); lit = null; }
-  });
-}
-
-/* --- helpers ----------------------------------------------------------- */
 
 const fmtHMS = (s) => {
   s = Math.max(0, Math.round(s));
@@ -1193,15 +257,14 @@ function paletteHotkeyMatch(e) {
 function showPane(name) {
   if (!PANE_META[name]) return;
   closeListboxPanel(false);
-  // Leaving the dashboard leaves customise mode. Rebuilding #pane-actions was
-  // not enough on its own: .is-editing stayed on the dashboard, the handle
-  // strips stayed up and the draft stayed uncommitted while the user was three
-  // panes away.
-  if (dashEditing && name !== "dashboard") setDashEditing(false, true);
   currentPane = name;
-  document.querySelectorAll(".rail-item").forEach((b) => {
-    b.classList.toggle("is-active", b.dataset.pane === name);
+  const lit = PANE_META[name].tab || name;
+  document.querySelectorAll(".page-btn").forEach((b) => {
+    const on = b.dataset.pane === lit;
+    b.classList.toggle("is-active", on);
+    if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
   });
+  document.documentElement.dataset.page = name;
   document.querySelectorAll(".pane-body").forEach((el) => {
     const on = el.dataset.pane === name;
     el.classList.toggle("is-active", on);
@@ -1209,36 +272,9 @@ function showPane(name) {
   });
   const meta = PANE_META[name];
   $("pane-title").textContent = meta.title;
-  let eyebrow = meta.eyebrow;
-  if (name === "games" && lastSnapshot && lastSnapshot.games) {
-    const n = lastSnapshot.games.pending.length;
-    eyebrow = n ? `${n} awaiting your call` : meta.eyebrow;
-    if (profileState.name) {
-      eyebrow = `${profileState.name} · encoder profile`;
-    }
-  }
-  if (name === "settings" && lastSnapshot && lastSnapshot.settings.saved_at) {
-    // Saved stamp lives in the actions strip for settings.
-  }
-  $("pane-eyebrow").textContent = eyebrow;
-
   const actions = $("pane-actions");
   actions.innerHTML = "";
-  if (name === "dashboard") {
-    actions.innerHTML =
-      (dashEditing
-        ? `<button class="pill ghost no-drag" id="btn-reset-layout" type="button">Reset layout</button>`
-        : "") +
-      `<button class="pill ghost no-drag" id="btn-customise" type="button">${dashEditing ? "Done" : "Customise"}</button>`;
-    const cbtn = $("btn-customise");
-    if (cbtn) cbtn.classList.toggle("is-active", dashEditing);
-  } else if (name === "clips") {
-    const cp = (lastSnapshot && lastSnapshot.clips_panel) || {};
-    const sum = cp.summary || {};
-    if (sum.count) {
-      $("pane-eyebrow").textContent =
-        `${sum.count} clip${sum.count === 1 ? "" : "s"} · ${sum.total_label}`;
-    }
+  if (name === "clips") {
     actions.innerHTML = `
       <input class="clip-search no-drag" id="clip-search" type="search"
              placeholder="Search clips" value="${esc(clipState.query)}" autocomplete="off">
@@ -1291,114 +327,18 @@ function showPane(name) {
     //
     // `pane-in` animates transform, and an element with an animation that
     // *can* apply a transform is a containing block for position:fixed
-    // descendants - for as long as the animation is attached, not just while
-    // it runs. Leaving .switching on the active pane forever therefore turned
-    // every fixed child of a pane into an absolute one: the customise-mode
-    // drag ghost resolved against the pane's padding box and sat a pane
-    // origin away from the cursor, which is most of why dragging a module
-    // felt wrong. Nothing in a screenshot of a resting pane can show this.
+    // descendants for as long as the animation is attached, not just while it
+    // runs. Anything fixed inside a page would then be placed from the page.
     const done = () => body.classList.remove("switching");
     body.addEventListener("animationend", done, { once: true });
     // prefers-reduced-motion cancels the animation, so animationend never
     // fires and the class would stick.
     setTimeout(done, cssNum("--pane-change-ms", 260) + 60);
   }
-  ensureSpots();
-  paintAddModuleTile();
+  paneShown();
 }
 
 /* --- renderers --------------------------------------------------------- */
-
-function renderHero(d) {
-  const h = d.hero;
-  const card = $("hero");
-  card.classList.remove("is-ember", "is-accent", "is-recording", "is-paused");
-  if (h.state === "disconnected" && !h.connecting) card.classList.add("is-ember");
-  else if (h.state === "recording" || h.state === "paused") card.classList.add("is-accent");
-  if (h.state === "recording") card.classList.add("is-recording");
-  if (h.state === "paused") card.classList.add("is-paused");
-
-  $("hero-eyebrow").textContent = h.eyebrow;
-  $("hero-sub").textContent = h.connecting
-    ? "Looking for OBS"
-    : (h.state === "disconnected" ? "Can't reach OBS" : "");
-  $("hero-title").textContent = h.title;
-  $("hero-source").textContent = h.source || "";
-  $("hero-hint").textContent = h.hint || "";
-  $("hero-hint").classList.toggle("is-hidden", !h.hint);
-
-  const ro = $("hero-readouts");
-  ro.classList.toggle("is-hidden", !h.show_readouts);
-  if (h.show_readouts) {
-    $("hero-elapsed").textContent = h.elapsed || "";
-    $("hero-size").textContent = h.size || "";
-    $("hero-bitrate").textContent = h.bitrate || "";
-  }
-
-  $("preview-info").textContent =
-    h.scene || (h.state === "disconnected" ? "No scene — OBS offline" : "Scene capture idle");
-  $("preview-video").textContent = h.video || "";
-  $("preview-chip").textContent = h.scene ? h.scene : "OBS scene";
-
-  const actions = $("hero-actions");
-  const labels = h.actions_enabled || [];
-  actions.innerHTML = labels.map((label, i) => {
-    const primary = i === 0;
-    const cls = primary ? "pill no-drag" : "pill ghost no-drag";
-    return `<button class="${cls}" data-hero-action="${esc(label)}">${esc(label)}</button>`;
-  }).join("");
-}
-
-/* OBS still in the 16:9 tile. Cover-fit so the captured game fills the
-   preview (no letterbox). Seq 0 / missing URI = honest placeholder, never a
-   generated frame. Fetched only when seq changes so snapshot stays small. */
-let lastPreviewSeq = 0;
-async function applyPreviewStill(h) {
-  const tile = $("hero-preview");
-  if (!tile) return;
-  const seq = (h && h.preview_seq) || 0;
-  if (!seq) {
-    lastPreviewSeq = 0;
-    const img = $("preview-still");
-    if (img) img.remove();
-    tile.classList.remove("has-still");
-    return;
-  }
-  if (seq === lastPreviewSeq && $("preview-still")) return;
-  let uri = "";
-  try {
-    const got = await window.pywebview.api.preview_still();
-    uri = (got && typeof got.uri === "string") ? got.uri : "";
-  } catch (_) {
-    return;
-  }
-  if (uri.indexOf("data:image/") !== 0) return;
-  const current = (lastSnapshot && lastSnapshot.hero && lastSnapshot.hero.preview_seq) || 0;
-  if (current !== seq) return;
-  lastPreviewSeq = seq;
-  let img = $("preview-still");
-  if (!img) {
-    img = document.createElement("img");
-    img.id = "preview-still";
-    img.className = "preview-still";
-    img.alt = "";
-    img.setAttribute("aria-hidden", "true");
-    tile.insertBefore(img, tile.firstChild);
-  }
-  if (img.getAttribute("src") !== uri) img.setAttribute("src", uri);
-  tile.classList.add("has-still");
-}
-
-/* Customise mode is a modal editing state, and the 5s poll was rewriting the
-   innerHTML of #tiles and #activity underneath it. Two consequences, both of
-   which read as "it randomly updates": the Activity block changes height when
-   a log line arrives, so the whole grid re-packs while you are aiming at it;
-   and the block heights cached at grab time stop being true, so the
-   placeholder lands somewhere the drag maths no longer agrees with.
-   The dashboard freezes while you are arranging it and catches up on exit. */
-function dashContentFrozen() {
-  return dashEditing && currentPane === "dashboard";
-}
 
 /* Write innerHTML only when the markup differs from what this helper last
    wrote. Polls every second while recording and most of them carry identical
@@ -1412,23 +352,21 @@ function setHtmlIfChanged(el, html) {
 }
 
 function renderTiles(d) {
-  if (dashContentFrozen()) return;
   setHtmlIfChanged($("tiles"), d.tiles.map((t) => `
-    <div class="tile"><div class="tile-core">
-      <span class="k">${esc(t.k)}</span>
-      <span class="v">${esc(t.v)}</span><span class="u">${esc(t.u || "")}</span>
-      ${t.sub ? `<span class="sub">${esc(t.sub)}</span>` : ""}
-    </div></div>`).join(""));
+    <div class="stat">
+      <span class="v">${esc(t.v)}${t.u ? `<span class="u">${esc(t.u)}</span>` : ""}</span>
+      <span class="k">${esc(t.k)}${t.sub ? `, ${esc(t.sub)}` : ""}</span>
+    </div>`).join(""));
 }
 
 function renderActivity(d) {
-  if (dashContentFrozen()) return;
   const a = d.activity;
   const filt = a.filter || "All";
-  $("btn-log-filter").textContent = filt === "All" ? "All tags" : filt;
+  const tagBtn = $("btn-log-filter");
+  if (tagBtn) tagBtn.textContent = filt === "All" ? "All tags" : filt;
   const rows = a.rows.filter((r) => filt === "All" || r.tag === filt);
   if (!rows.length) {
-    setHtmlIfChanged($("activity"), `<div class="empty" style="min-height:80px">No activity yet</div>`);
+    setHtmlIfChanged($("activity"), `<div class="empty">No activity yet</div>`);
     return;
   }
   setHtmlIfChanged($("activity"), rows.map((r) => `
@@ -1974,21 +912,6 @@ function renderClips(d) {
     foot.textContent = bits.filter(Boolean).join(" · ");
   }
 
-  if (currentPane === "clips") {
-    const sum = cp.summary || {};
-    if (sum.count) {
-      const parts = [`${sum.count} clip${sum.count === 1 ? "" : "s"}`];
-      if (sum.total_label) parts.push(sum.total_label);
-      if (sum.remote) parts.push(`${sum.remote} on NAS`);
-      if (sum.cached) parts.push(`${sum.cached} cached`);
-      if (cp.indexing) parts.push("updating index…");
-      $("pane-eyebrow").textContent = parts.join(" · ");
-    } else if (cp.indexing) {
-      $("pane-eyebrow").textContent = cp.nas_configured ? "Updating NAS index…" : "Updating…";
-    } else if (cp.empty_title) {
-      $("pane-eyebrow").textContent = "Clips";
-    }
-  }
 
   if (cp.scanning && !(cp.clips && cp.clips.length)) {
     rows.innerHTML = `<div class="empty clips-empty clips-empty-rich">
@@ -2189,12 +1112,6 @@ function renderGames(d) {
       </div>`).join("");
   }
 
-  if (currentPane === "games") {
-    const n = pending.length;
-    $("pane-eyebrow").textContent =
-      profileState.name ? `${profileState.name} · encoder profile`
-        : (n ? `${n} awaiting your call` : PANE_META.games.eyebrow);
-  }
 
   if (pendingGameSelect) {
     const want = pendingGameSelect;
@@ -2317,7 +1234,6 @@ function renderProfilePanel(errs) {
     </div>
     ${gbLine}`;
   host.querySelectorAll(".listbox").forEach(bindListboxValue);
-  ensureSpots();
 }
 
 async function saveGameDisplayName() {
@@ -2755,10 +1671,6 @@ async function moonlightAction(kind) {
   }
 }
 
-/* The appearance layer: four keys, and each one is an override of tokens that
-   tokens.css already generates. No second stylesheet, no per-theme rules - the
-   preference lands as a handful of variables on :root and everything that
-   reads them follows. The ground colours are not among them on purpose. */
 function applyVersion(info) {
   const badge = $("build-badge");
   if (!badge || !info) return;
@@ -2767,60 +1679,14 @@ function applyVersion(info) {
   badge.dataset.channel = info.channel || "";
 }
 
+/* Preferences land as a few variables on :root and two data attributes that
+   pick the scene's palette and the layout. No second stylesheet. */
 function applyAppearance(a) {
   if (!a) return;
   const root = document.documentElement;
-  const hue = a.accent || "violet";
-  for (const [to, from] of [
-    ["--accent", `--accent-${hue}`],
-    ["--accent-text", `--accent-${hue}-text`],
-    ["--accent-rgb", `--accent-${hue}-rgb`],
-  ]) {
-    root.style.setProperty(to, `var(${from})`);
-  }
   root.style.setProperty("--density", String((a.densities || {})[a.density] ?? 1));
   root.style.setProperty("--radius-scale", String((a.radii || {})[a.radius] ?? 1));
-  for (const mode of ["aurora", "subtle", "off"]) {
-    root.classList.toggle(`motion-${mode}`, a.motion === mode);
-  }
-
-  const glass = a.glass || "frosted";
-  const glassA = { clearer: 0.58, frosted: 0.78, solid: 0.94 };
-  const glassBlur = { clearer: "14px", frosted: "22px", solid: "0px" };
-  root.style.setProperty("--core-a", String(glassA[glass] ?? 0.78));
-  root.style.setProperty("--glass-blur", glassBlur[glass] ?? "22px");
-  for (const g of ["clearer", "frosted", "solid"]) {
-    root.classList.toggle(`glass-${g}`, glass === g);
-  }
-
-  const glow = a.glow || "vivid";
-  const glowA = { soft: 0.22, vivid: 0.48, neon: 0.85 };
-  root.style.setProperty("--accent-glow", String(glowA[glow] ?? 0.48));
-  for (const g of ["soft", "vivid", "neon"]) {
-    root.classList.toggle(`glow-${g}`, glow === g);
-  }
-
-  const chrome = a.chrome || "satin";
-  const chromeA = { matte: 0.03, satin: 0.1, chrome: 0.22 };
-  root.style.setProperty("--chrome-edge", String(chromeA[chrome] ?? 0.1));
-  for (const c of ["matte", "satin", "chrome"]) {
-    root.classList.toggle(`chrome-${c}`, chrome === c);
-  }
-
-  const orbit = a.orbit || "slow";
-  for (const o of ["off", "slow", "pulse"]) {
-    root.classList.toggle(`orbit-${o}`, orbit === o);
-  }
-
-  const starKey = a.stars || "default";
-  const mult = (a.star_mults && a.star_mults[starKey]) ?? ({ sparse: 0.45, default: 1, dense: 1.75 }[starKey] ?? 1);
-  const prev = backdropState.starMult;
-  backdropState.starMult = mult;
-  root.style.setProperty("--star-mult", String(mult));
-  for (const s of ["sparse", "default", "dense"]) {
-    root.classList.toggle(`stars-${s}`, starKey === s);
-  }
-  if (backdropState.bg && prev !== mult) rebakeStars();
+  applyScene(a);
 }
 
 /* Settings fields write on blur. The 1–5s snapshot poll used to rebuild
@@ -3028,18 +1894,16 @@ function paintUpdatePrompt(d) {
    and-forget callers never need a catch. */
 /* Pane-scoped renderers. Everything here lives inside exactly one pane body,
    so it only needs to run while that pane is on screen. The rest (connection
-   badge, hero + preview, the rail's forecast, the update prompt) is chrome
+   badge, hero + preview, the storage forecast, the update prompt) is chrome
    or the always-shown hero and is painted on every snapshot - see load().
    Each pane that was skipped is remembered in `staleSections` and painted
    from `lastSnapshot` the moment showPane() reveals it, so switching never
    shows a stale or blank pane. */
 const PANE_SECTIONS = {
-  dashboard: [
-    ["tiles", renderTiles],
-    ["activity", renderActivity],
-  ],
+  activity: [["activity", renderActivity]],
   clips: [
     ["ribbon", renderRibbon],
+    ["tiles", renderTiles],
     ["clips", renderClips],
   ],
   games: [
@@ -3065,9 +1929,7 @@ function paintPane(name, d) {
 function load() {
   if (loadPromise) return loadPromise;
   loadPromise = (async () => {
-    const rateEl = $("fc-rate");
     try {
-      if (rateEl && !dataReady) rateEl.textContent = "loading storage…";
       const d = await window.pywebview.api.snapshot();
       lastSnapshot = d;
       try { renderConn(d); } catch (e) { fail("conn", e); }
@@ -3080,13 +1942,12 @@ function load() {
         if (name === currentPane) paintPane(name, d);
         else staleSections.add(name);
       }
-      // renderSettings also applies the appearance (global CSS vars / star
-      // density). That must follow the snapshot even when Settings is hidden.
+      // renderSettings also applies the appearance (global CSS vars and
+      // the scene). That must follow the snapshot even when Settings is hidden.
       if (currentPane !== "settings") {
         try { applyAppearance(d.settings.appearance); } catch (e) { fail("settings", e); }
       }
       try { paintUpdatePrompt(d); } catch (e) { fail("update", e); }
-      try { ensureSpots(); } catch (e) { fail("spots", e); }
       dataReady = true;
       return d;
     } catch (e) {
@@ -3388,65 +2249,13 @@ function startHud() {
    human can see it. `document.hidden` never fired - a Win32 minimise of a
    frameless WebView2 does not background the document - so the Python host
    calls setAwake(false) on hide and setAwake(true) on show. */
-/* While asleep the backdrop layers (aurora sheets, wisps, star bitmaps) are
-   full-screen composited tiles the GPU keeps alive for no viewer. The
-   .asleep class already pauses their animations; display:none goes further
-   and drops them from the render tree entirely, releasing the tiles. They
-   come back untouched on wake — everything is baked, nothing re-renders.
-   display:none alone still keeps the decoded aurora and star PNGs alive,
-   so those are parked here and written back verbatim on wake. Never
-   rebake on wake: that restarts the drift and changes the picture. */
-let backdropHeld = false;
-let backdropHolding = false;
-let backdropStash = [];
-function stashBackdropBitmaps(bd) {
-  backdropStash = backdropStash.filter((entry) => entry[0].isConnected);
-  const park = (el, prop) => {
-    const value = el.style[prop];
-    if (!value || value === "none") return;
-    const at = backdropStash.findIndex((entry) => entry[0] === el && entry[1] === prop);
-    if (at >= 0) backdropStash[at][2] = value;
-    else backdropStash.push([el, prop, value]);
-    el.style[prop] = "none";
-  };
-  bd.querySelectorAll(".aurora-sheet, .stars").forEach((el) => {
-    park(el, "backgroundImage");
-  });
-}
-function holdBackdropGpu(hold) {
-  if (backdropHolding) return;
-  const bd = document.querySelector(".backdrop");
-  if (hold === backdropHeld) {
-    // A bake that ran while held left fresh bitmaps; park those too.
-    if (hold && bd) stashBackdropBitmaps(bd);
-    return;
-  }
-  backdropHolding = true;
-  try {
-    backdropHeld = hold;
-    if (!bd) return;
-    if (hold) {
-      stashBackdropBitmaps(bd);
-      bd.style.display = "none";
-    } else {
-      for (const [el, prop, value] of backdropStash) {
-        if (el.isConnected) el.style[prop] = value;
-      }
-      backdropStash = [];
-      bd.style.display = "";
-    }
-  } finally {
-    backdropHolding = false;
-  }
-}
-
 function setAwake(on) {
   // First paint wins. Sleep is a GPU optimisation for the tray life; it must
   // never prevent the dashboard from leaving its HTML placeholders.
   if (!on && !dataReady) return;
   const wasAsleep = document.documentElement.classList.contains("asleep");
   document.documentElement.classList.toggle("asleep", !on);
-  holdBackdropGpu(!on);
+  syncScene();
   const el = document.getElementById("hud-vis");
   if (el) el.textContent = on ? "visible" : "asleep";
   if (on && wasAsleep) {
@@ -3456,18 +2265,19 @@ function setAwake(on) {
 window.setAwake = setAwake;
 
 /* Quiet = play mode: window still on screen but a game owns focus. The host
-   pushes this alongside setAwake from _apply_page_gpu; .quiet pauses the
-   aurora/star animations and drops backdrop hit-testing without hiding any
-   chrome, so restoring focus never jumps the composition. */
+   pushes this alongside setAwake from _apply_page_gpu. The scene holds its
+   last frame, so nothing is drawn and restoring focus never jumps. */
 function setQuiet(on) {
   document.documentElement.classList.toggle("quiet", !!on);
+  syncScene();
 }
 window.setQuiet = setQuiet;
 
-/* Dragging the HWND with a live backdrop-filter makes WebView2 flash the
-   page clear. The host sets this for the duration of the move. */
+/* The host sets this for the duration of a window drag, so the compositor has
+   nothing to do but move the window. */
 function setMoving(on) {
   document.documentElement.classList.toggle("moving", !!on);
+  syncScene();
 }
 window.setMoving = setMoving;
 
@@ -3500,11 +2310,11 @@ function ready() {
 function fail(where, err) {
   const msg = String((err && (err.message || err.name)) || err).slice(0, 90);
   console.error(where, err);
-  // hud is hidden unless ?hud=1 — surface on the storage line so a stuck
-  // dashboard is diagnosable without a developer query string.
-  const rate = $("fc-rate");
-  if (rate && !dataReady) {
-    rate.textContent = where + ": " + msg;
+  // hud is hidden unless ?hud=1, so a stuck start says why on the page itself.
+  const hint = $("hero-hint");
+  if (hint && !dataReady) {
+    hint.textContent = where + ": " + msg;
+    hint.classList.remove("is-hidden");
   }
   const hud = $("hud");
   if (!hud) return;
@@ -3544,36 +2354,30 @@ let bootWired = false;
 async function ensureBoot() {
   if (bootCfg) return;
   const cfg = await window.pywebview.api.config();
-  /* Paint steps must not keep this retrying. A throw in the bake used to
-     leave bootCfg unset, so the poll called ensureBoot again on every tick
-     — including while the page was asleep — and re-rasterised the aurora
-     forever. Once config() has answered, one attempt is enough. */
+  /* Paint steps must not keep this retrying. A throw here used to
+     leave bootCfg unset, so the poll called ensureBoot again on every tick,
+     including while the page was asleep. Once config() has answered, one attempt is enough. */
   try {
     applyAppearance(cfg.appearance);
     applyVersion(cfg.version);
-    buildBackdrop(cfg.background, cfg.seed);
-    initDashboard(cfg);
     if (!bootWired) {
       bootWired = true;
-      wireDashCustomise();
       wireSetup();
       wireResizeEdges();
       if (cfg.setup && cfg.setup.needed) startSetup(cfg);
-      ensureSpots();
-      wirePointer(cfg.background.motion.pointer_lean_window_px);
     }
-  } catch (e) { fail("backdrop", e); }
+  } catch (e) { fail("boot", e); }
   bootCfg = cfg;
 }
 
 (async function init() {
-  // Layout exists before the bridge answers, so showPane cannot throw on
-  // a null dashboard and take the snapshot poll down with it.
-  initDashboard(null);
+  // Before the bridge answers: a scene that cannot start must not take the
+  // snapshot poll down with it.
+  try { startSession(); } catch (e) { fail("scene", e); }
   await ready();
   try {
     await ensureBoot();
-  } catch (e) { fail("backdrop", e); }
+  } catch (e) { fail("boot", e); }
   try { startHud(); } catch (e) { fail("hud", e); }
   try {
     const bootAsleep = document.documentElement.classList.contains("asleep");
@@ -3594,7 +2398,7 @@ async function ensureBoot() {
       // Keep retrying until the first snapshot lands, even if something
       // flipped .asleep during boot.
       if (!bootCfg) {
-        try { await ensureBoot(); } catch (e) { fail("backdrop", e); }
+        try { await ensureBoot(); } catch (e) { fail("boot", e); }
       }
       if (!asleep || !dataReady) {
         try { await load(); } catch (_) { /* fail() already surfaced */ }
@@ -3606,7 +2410,7 @@ async function ensureBoot() {
       const disc = lastSnapshot && lastSnapshot.hero &&
         lastSnapshot.hero.state === "disconnected";
       if (!dataReady) pollMs = 2000;
-      else pollMs = asleep ? 8000 : (live || looking || disc ? 1000 : (onClips ? 3000 : 5000));
+      else pollMs = asleep ? 8000 : (live || looking || disc || obsView.live ? 1000 : (onClips ? 3000 : 5000));
       setTimeout(pollLoop, pollMs);
     };
     setTimeout(pollLoop, 400);
@@ -3630,14 +2434,6 @@ async function ensureBoot() {
         const lb = $("clip-sort");
         if (lb) openListbox(lb);
       }, 900);
-    }
-    if (bootQ.get("customise") === "1") {
-      showPane("dashboard");
-      const omit = (bootQ.get("dashomit") || "").split(",").map((s) => s.trim()).filter(Boolean);
-      if (omit.length) {
-        applyDashLayout(dashLayout.filter((it) => !omit.includes(it.id)), { animate: false });
-      }
-      setDashEditing(true);
     }
     /* ?settings=<group> — the Settings pane opens on "obs", which has no
        boolean fields, so the toggle row could not be photographed at all.
@@ -3734,12 +2530,6 @@ document.addEventListener("click", async (e) => {
     closeListboxPanel(false);
   }
 
-  if (e.target.closest("#btn-customise")) {
-    toggleCustomise();
-    if (currentPane === "dashboard") showPane("dashboard");
-    return;
-  }
-
   if (e.target.closest("#btn-palette")) {
     openPalette();
     return;
@@ -3764,9 +2554,14 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
-  const rail = e.target.closest(".rail-item[data-pane]");
-  if (rail) {
-    showPane(rail.dataset.pane);
+  const page = e.target.closest("button[data-pane]");
+  if (page) {
+    showPane(page.dataset.pane);
+    return;
+  }
+
+  if (e.target.closest("#btn-view")) {
+    toggleObsView();
     return;
   }
 
@@ -3844,9 +2639,6 @@ document.addEventListener("click", async (e) => {
     await load();
     return;
   }
-  if (e.target.closest("#btn-open-folder")) {
-    return window.pywebview.api.open_recording_root();
-  }
   if (e.target.closest("#btn-rescan")) {
     await window.pywebview.api.rescan_steam();
     return;
@@ -3907,7 +2699,6 @@ document.addEventListener("click", async (e) => {
   if (nav) {
     settingsGroup = nav.dataset.group;
     if (lastSnapshot) renderSettings(lastSnapshot);
-    ensureSpots();
     return;
   }
 
@@ -4139,39 +2930,6 @@ document.addEventListener("change", async (e) => {
 });
 
 document.addEventListener("keydown", async (e) => {
-  if (dashEditing && !paletteState.open) {
-    if (e.key === "Escape") {
-      e.preventDefault();
-      cancelCustomise();
-      if (currentPane === "dashboard") showPane("dashboard");
-      return;
-    }
-    const grip = e.target.closest(".dash-strip-grip");
-    if ((e.key === " " || e.key === "Enter") && grip) {
-      e.preventDefault();
-      setKbdHeld(dashKbdHeld ? null : grip.dataset.strip);
-      return;
-    }
-    if (grip && (e.key === "Delete" || e.key === "Backspace")) {
-      e.preventDefault();
-      removeDashBlock(grip.dataset.strip);
-      return;
-    }
-    if (dashKbdHeld && e.shiftKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
-      e.preventDefault();
-      stepKbdSpan(e.key === "ArrowRight" ? 1 : -1);
-      return;
-    }
-    // The layout is an ordered list, so all four arrows step through it. Left
-    // and right read naturally for two modules sharing a row; up and down for
-    // two stacked. Both mean "one place along".
-    if (dashKbdHeld && ["ArrowDown", "ArrowRight", "ArrowUp", "ArrowLeft"].includes(e.key)) {
-      e.preventDefault();
-      moveKbdHeld(e.key === "ArrowDown" || e.key === "ArrowRight" ? 1 : -1);
-      return;
-    }
-  }
-
   if (listboxState.host) {
     if (e.key === "Escape") {
       e.preventDefault();

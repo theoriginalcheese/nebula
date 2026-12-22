@@ -82,9 +82,8 @@ GROUPS = (
      "How long the disk lasts at your current rate, and the two things that "
      "change it. Culling moves files to the Recycle Bin - never a hard delete."),
     ("appearance", "Appearance",
-     "Six accents over one fixed ground, plus how tight, how round and how "
-     "alive the shell is. Every one of these is an override of a token that "
-     "already exists, so nothing here can invent a colour."),
+     "What runs behind the window, where the page buttons sit, and how tight, "
+     "how round and how lively it is. Changes show straight away."),
     ("updates", "Updates",
      "Nebula checks GitHub on its own. When something newer is there, "
      "Update now installs it and restarts."),
@@ -295,39 +294,25 @@ FIELDS = (
     # Choice, never text: the menu IS the constraint. A free hex field would
     # let the accent land somewhere it cannot be read against the ground, and
     # then the ground is a support question rather than a design decision.
-    Field("appearance_accent", "Accent", "choice", "appearance",
-          choices=tuple(design_v3.ACCENTS),
-          hint="The one hue that leads. Ember still means a real "
-               "disconnection, whichever you pick."),
+    Field("appearance_scene", "Background", "choice", "appearance",
+          choices=tuple(design_v3.SCENES),
+          hint="A dithered black hole, or a galaxy drawn in characters. Both "
+               "warm up while you record."),
+    Field("appearance_layout", "Page buttons", "choice", "appearance",
+          choices=design_v3.LAYOUTS,
+          hint="Bar keeps them along the top. Orbit puts them round the black "
+               "hole on the Session page."),
     Field("appearance_density", "Density", "choice", "appearance",
           choices=tuple(design_v3.DENSITIES),
           hint="Padding and gaps only - the type scale does not move."),
     Field("appearance_radius", "Corners", "choice", "appearance",
           choices=tuple(design_v3.RADII),
-          hint="Cards stay concentric at every setting: the core radius is "
-               "derived from the shell, not scaled beside it."),
+          hint="How round buttons, fields and rows are."),
     Field("appearance_motion", "Background motion", "choice", "appearance",
           choices=tuple(design_v3.MOTION_MODES),
-          hint="Off pauses the aurora drift, the star wind and the pointer "
-               "spotlight. Worth having on a GPU that is also encoding."),
-    Field("appearance_glass", "Glass depth", "choice", "appearance",
-          choices=tuple(design_v3.GLASS_MODES),
-          hint="How see-through cards are against the aurora — clearer shows "
-               "more sky, solid locks the surface down."),
-    Field("appearance_glow", "Accent glow", "choice", "appearance",
-          choices=tuple(design_v3.GLOW_MODES),
-          hint="How hard the accent blooms on the hero and active rail."),
-    Field("appearance_stars", "Starfield", "choice", "appearance",
-          choices=tuple(design_v3.STAR_MODES),
-          hint="How crowded the dust field is. Rebuilds the star layers live."),
-    Field("appearance_chrome", "Chrome sheen", "choice", "appearance",
-          choices=tuple(design_v3.CHROME_MODES),
-          hint="Edge highlight on the titlebar and rail — matte is flat, "
-               "chrome catches a bright rim."),
-    Field("appearance_orbit", "Hero pulse", "choice", "appearance",
-          choices=tuple(design_v3.ORBIT_MODES),
-          hint="The Live/REC badge dot — off, slow breath, or a sharper pulse. "
-               "Transform and opacity only."),
+          hint="Subtle draws half as often. Off holds a still "
+               "picture. It always stops when the window is hidden or a game "
+               "has focus."),
 
     Field("holdoff_same_game_seconds", "Re-record prompt delay", "int", "recording",
           minimum=0, maximum=3600,

@@ -134,19 +134,23 @@ and `obsauto/mic_policy.py` if yours differs.
 
 ## The window
 
-A nav rail with **Dashboard, Clips, Games, Remote, Macropad and Settings**.
+Page tabs sit along the top of the titlebar: **Session, Clips, Games, Remote and
+Settings**. In the orbit layout those same pages move out onto the ring around the
+scene, so no page is ever offered twice.
 
-- **Dashboard.** A status card reads *Idle — watching*, *Recording*, *Paused*, *Monitoring
+- **Session.** A status card reads *Idle — watching*, *Recording*, *Paused*, *Monitoring
   paused* or *OBS disconnected*. While recording or paused it shows elapsed time, file size
-  and bitrate from OBS. Below it are today's stats (clips, time recorded, auto-culled, idle
-  pauses) and the activity log. **Customise** lets you move, resize (½, ⅔ or full width),
-  remove and re-add those three blocks. The storage forecast sits in the nav panel.
+  and bitrate from OBS. The **OBS view** toggle in the titlebar asks OBS for a real still
+  only while the view is open; no picture means a sentence, never a drawing. Tonight's
+  timeline, stats and the storage forecast are on **Clips**. The activity log and Macropad open from Settings.
 - **Toast.** Nebula's own small capsule that slides in for events, used instead of Windows
   notifications.
 - **Tray icon.** It shows idle, recording or disconnected. **Quit is only in the tray menu**:
   the window's minimise and close buttons both just hide it.
-- **Appearance.** Accent colour, density, corner radius, motion, glass, glow and stars are
-  all under Settings → Appearance.
+- **Appearance.** The background scene (black hole or galaxy), density, corner radius and
+  motion are under Settings → Appearance. `appearance_scene` picks the scene and
+  `appearance_layout` picks bar or orbit; they replace the old accent, glass, glow, stars,
+  chrome and orbit keys.
 - **Macropad** stays empty on purpose. There is no device layer yet, and Nebula doesn't draw
   a device that isn't there.
 

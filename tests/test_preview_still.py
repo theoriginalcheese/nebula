@@ -66,6 +66,10 @@ host._scene_name = "Game Capture"
 host._preview_last_fetch = 0.0
 
 host._refresh_preview_still()
+check("view closed asks OBS for nothing, even recording", fake.calls == [], fake.calls)
+
+host._preview_live = True
+host._refresh_preview_still()
 still = host.preview_still()
 check("first still has uri", still["uri"].startswith("data:image/"), still)
 check("first still bumps seq", host.preview_still_seq() == 1, host.preview_still_seq())
@@ -79,10 +83,45 @@ host._refresh_preview_still()
 check("after interval grabs again", len(fake.calls) == 2)
 check("seq bumps again", host.preview_still_seq() == 2)
 
-host._is_recording = False
+host._quiet = True
+host._preview_last_fetch = time.monotonic() - 2.0
 host._refresh_preview_still()
-check("idle clears uri", host.preview_still()["uri"] == "")
-check("idle clears seq", host.preview_still_seq() == 0)
+check("a focused game slows the pictures", len(fake.calls) == 2)
+host._quiet = False
+
+host._is_recording = False
+host._preview_last_fetch = time.monotonic() - 3.0
+host._refresh_preview_still()
+check("not recording still shows OBS", len(fake.calls) == 3)
+
+host._visible = False
+host._preview_last_fetch = time.monotonic() - 3.0
+host._refresh_preview_still()
+check("hidden window grabs nothing", len(fake.calls) == 3)
+host._visible = True
+
+host.set_preview_live(False)
+check("closing the view clears uri", host.preview_still()["uri"] == "")
+check("closing the view clears seq", host.preview_still_seq() == 0)
+
+
+class _ClosesMidGrab(_FakeObs):
+    def get_source_screenshot(self, source_name, **kwargs):
+        host.set_preview_live(False)
+        return self.uri
+
+
+host.obs = _ClosesMidGrab()
+host._preview_live = True
+host._refresh_preview_still()
+check("a grab that lands after closing is dropped", host.preview_still()["uri"] == "")
+
+host.obs = fake
+host._preview_live = True
+host._refresh_preview_still()
+fake.connected = False
+host._refresh_preview_still()
+check("losing OBS clears the picture", host.preview_still()["uri"] == "")
 
 # --- summary -----------------------------------------------------------
 failed = [r for r in results if not r[1]]
