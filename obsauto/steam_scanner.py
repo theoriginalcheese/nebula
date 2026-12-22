@@ -120,6 +120,7 @@ def scan_app_manifests():
 
             appid_m = re.search(r'"appid"\s*"(\d+)"', text)
             name_m = re.search(r'"name"\s*"([^"]+)"', text)
+            played_m = re.search(r'"LastPlayed"\s*"(\d+)"', text)
             installdir_m = re.search(r'"installdir"\s*"([^"]+)"', text)
             if not (appid_m and installdir_m):
                 continue
@@ -128,6 +129,7 @@ def scan_app_manifests():
                 "appid": appid_m.group(1),
                 "name": name_m.group(1) if name_m else installdir_m.group(1),
                 "path": os.path.join(steamapps_dir, "common", installdir_m.group(1)),
+                "last_played": int(played_m.group(1)) if played_m else 0,
             }
 
     return apps

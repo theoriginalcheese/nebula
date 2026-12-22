@@ -69,19 +69,16 @@ DEFAULTS = {
     # ---- appearance (the other half of customise) ----
     # Customise mode makes the layout yours; these make the surface it sits on
     # yours. Each is a CSS-variable override on :root over tokens that already
-    # exist - see design_v3.ACCENTS / DENSITIES / RADII / MOTION_MODES for the
-    # menus and why they are menus rather than free fields. The ground colours
-    # are deliberately not in here: six accents over one ground is a design
-    # system, a colour picker is a support burden.
+    # exist - see design_v3.ACCENTS / DENSITIES / RADII / MOTION_MODES and
+    # SCENES / LAYOUTS for the menus and why they are menus rather than free
+    # fields. The ground colours are deliberately not in here: six accents over
+    # one ground is a design system, a colour picker is a support burden.
     "appearance_accent": design_v3.ACCENT_DEFAULT,
     "appearance_density": design_v3.DENSITY_DEFAULT,
     "appearance_radius": design_v3.RADIUS_DEFAULT,
     "appearance_motion": design_v3.MOTION_DEFAULT,
-    "appearance_glass": design_v3.GLASS_DEFAULT,
-    "appearance_glow": design_v3.GLOW_DEFAULT,
-    "appearance_stars": design_v3.STAR_DEFAULT,
-    "appearance_chrome": design_v3.CHROME_DEFAULT,
-    "appearance_orbit": design_v3.ORBIT_DEFAULT,
+    "appearance_scene": design_v3.SCENE_DEFAULT,
+    "appearance_layout": design_v3.LAYOUT_DEFAULT,
     # ---- command palette (spec 7e) ----
     "palette_hotkey": "ctrl+k",       # blank = no global palette key
     # Off for a new install. HoYoPlay runs elevated, and the dial hook
@@ -152,6 +149,10 @@ DEFAULTS = {
     # ---- Moonlight remote play (client) ----
     # Nebula launches Moonlight's CLI; it does not embed the stream. Blank
     # host disables Connect. App is usually "Desktop" for a full session.
+    # The Remote page is off until someone wants it. remote_app_path swaps
+    # Moonlight for another streaming app (Parsec, Steam Link and so on).
+    "remote_page": False,
+    "remote_app_path": "",
     "moonlight_path": "C:/Program Files/Moonlight Game Streaming/Moonlight.exe",
     "moonlight_host": "",
     "moonlight_app": "Desktop",
@@ -195,7 +196,11 @@ def load_config():
     if os.path.exists(CONFIG_FILE):
         try:
             with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-                config.update(json.load(f))
+                saved = json.load(f)
+            config.update(saved)
+            # Someone who already streams keeps the page they were using.
+            if "remote_page" not in saved:
+                config["remote_page"] = bool(str(saved.get("moonlight_host") or "").strip())
         except (OSError, json.JSONDecodeError) as exc:
             # Corrupt or unreadable: defaults win, but never silently. A
             # bare `pass` here meant every setting could vanish without a

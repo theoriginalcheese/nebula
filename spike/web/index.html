@@ -1,26 +1,22 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-scene="hole" data-layout="picture" data-page="dashboard">
 <head>
 <meta charset="utf-8">
 <title>Nebula</title>
 <link rel="stylesheet" href="tokens.css">
 <link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="window.css">
+<link rel="stylesheet" href="look.css">
 </head>
 <body>
 
-<!-- 6.2 tray/core nesting: 28 outer, 6px inset, 22 inner. -->
 <div class="tray">
   <div class="core">
 
-    <!-- Layer 0-4. All of it is one composited stack that never repaints. -->
-    <div class="backdrop" aria-hidden="true">
-      <div class="ground"></div>
-      <div class="aurora" id="aurora"></div>
-      <div class="wisps" id="wisps"></div>
-      <div class="stars far" id="stars-far"></div>
-      <div class="stars near" id="stars-near"></div>
-      <div class="vignette"></div>
-    </div>
+    <!-- One canvas, one scene. scene.js draws it; the veil is what makes text
+         readable over it on every page except Session. -->
+    <canvas class="scene" id="scene" aria-hidden="true"></canvas>
+    <div class="veil" aria-hidden="true"></div>
 
     <div class="chrome">
 
@@ -29,302 +25,122 @@
         <div class="brand no-drag" id="brand">
           <span class="mark" id="brand-mark" aria-hidden="true"></span>
           <span class="wordmark">Nebula</span>
-          <span class="build" id="build-badge" title="">…</span>
         </div>
+        <!-- The only page buttons in the window. In the orbit layout this same
+             list moves out onto the ring, so no page is ever offered twice. -->
+        <nav class="tabs no-drag" id="tabs" aria-label="Pages">
+          <button class="page-btn is-active" data-pane="dashboard" type="button"><i class="px" data-px="session"></i><span>Session</span></button>
+          <button class="page-btn" data-pane="clips" type="button"><i class="px" data-px="clips"></i><span>Clips</span></button>
+          <button class="page-btn" data-pane="games" type="button"><i class="px" data-px="games"></i><span>Games</span></button>
+          <button class="page-btn" data-pane="remote" type="button"><i class="px" data-px="remote"></i><span>Remote</span></button>
+          <button class="page-btn" data-pane="settings" type="button"><i class="px" data-px="settings"></i><span>Settings</span></button>
+        </nav>
         <div class="titlebar-right">
           <span class="conn" id="conn"><i></i><span id="conn-label">checking…</span></span>
-          <button class="icon-btn no-drag" id="btn-min" title="Minimise">&#x2013;</button>
-          <button class="icon-btn no-drag" id="btn-close" title="Close">&#x2715;</button>
+          <button class="bar-btn no-drag" id="btn-view" type="button" aria-pressed="false"><i class="px" data-px="eye"></i><span>OBS view</span></button>
+          <button class="bar-btn icon-only no-drag" id="btn-palette" type="button"
+                  title="Search (Ctrl K)" aria-label="Search"><i class="px" data-px="search"></i></button>
+          <button class="icon-btn no-drag" id="btn-min" title="Minimise" aria-label="Minimise">&#xE921;</button>
+          <button class="icon-btn no-drag" id="btn-close" title="Close" aria-label="Close">&#xE8BB;</button>
         </div>
       </header>
 
-      <div class="body">
-
-        <nav class="rail">
-          <div class="rail-group">
-            <span class="eyebrow">Session</span>
-            <button class="rail-item is-active" data-pane="dashboard"><span class="ri"></span>Dashboard</button>
-            <button class="rail-item" data-pane="clips"><span class="ri"></span>Clips</button>
-            <button class="rail-item" data-pane="games"><span class="ri"></span>Games</button>
-            <button class="rail-item" data-pane="remote"><span class="ri"></span>Remote streaming</button>
-            <button class="rail-item" data-pane="macropad"><span class="ri"></span>Macropad</button>
-            <button class="rail-item" data-pane="settings"><span class="ri"></span>Settings</button>
-            <button class="rail-item palette-trigger no-drag" id="btn-palette" type="button"
-                    title="Command palette"><span class="ri"></span>Search</button>
-          </div>
-          <div class="rail-foot">
-            <span class="eyebrow">Storage</span>
-            <div class="forecast" id="forecast">
-              <div class="forecast-line" id="fc-days">—</div>
-              <div class="forecast-meta" id="fc-rate">reading sessions.jsonl…</div>
-              <div class="meter"><span id="fc-meter"></span></div>
-            </div>
-          </div>
-        </nav>
-
-        <main class="pane">
+      <main class="pane">
           <div class="pane-header">
-            <div>
-              <span class="eyebrow" id="pane-eyebrow">Live session</span>
-              <h1 class="pane-title" id="pane-title">Dashboard</h1>
-            </div>
-            <div class="pane-header-tools">
-              <div class="pane-actions" id="pane-actions">
-                <button class="pill ghost no-drag" id="btn-open-folder">Open folder</button>
-                <button class="pill ghost no-drag" id="btn-rescan">Rescan Steam</button>
-              </div>
-            </div>
+            <h1 class="pane-title" id="pane-title">Session</h1>
+            <div class="pane-actions" id="pane-actions"></div>
           </div>
 
-          <!-- One pane-body per rail destination. Chassis (rail/titlebar) stays. -->
+          <!-- One pane-body per page. The bar above them never changes. -->
           <div class="pane-stack">
 
-            <!-- 2a Dashboard: hero + stat tiles + activity (6.8 grid) -->
+            <!-- Session: what is happening, in the bottom left. The scene owns
+                 the rest. Internal name is still "dashboard". -->
             <div class="pane-body is-active" data-pane="dashboard" id="pane-dashboard">
-              <div class="dash-grid-overlay" id="dash-grid-overlay" aria-hidden="true"></div>
-              <div class="dash-grid" id="dash-grid">
-                <article class="dash-block" data-block="hero" id="block-hero">
-                  <div class="dash-chrome" hidden>
-                    <div class="dash-strip">
-                      <button class="dash-strip-grip no-drag" type="button" data-strip="hero"
-                              aria-label="Reorder Live session"><span class="dash-strip-label">Live session</span></button>
-                      <div class="dash-span-ctrl">
-                        <button class="dash-span no-drag" type="button" data-span="6">&#xBD;</button>
-                        <button class="dash-span no-drag" type="button" data-span="8">&#x2154;</button>
-                        <button class="dash-span no-drag" type="button" data-span="12">Full</button>
-                      </div>
-                      <button class="dash-strip-close no-drag" type="button" title="Remove module" aria-label="Remove module">&#x2715;</button>
-                    </div>
-                  </div>
-                  <div class="dash-body-wrap">
-                    <div class="dash-body">
-                    <section class="card hero" id="hero">
-                      <div class="card-core hero-core">
-                        <div class="hero-cols">
-                          <div class="hero-left">
-                            <div class="hero-badge-row">
-                              <span class="hero-badge" id="hero-badge"><i class="dot"></i><span id="hero-eyebrow">OBS disconnected</span></span>
-                              <span class="hero-sub" id="hero-sub"></span>
-                            </div>
-                            <div class="hero-title" id="hero-title">Looking for OBS</div>
-                            <div class="hero-source" id="hero-source"></div>
-                            <div class="hero-hint" id="hero-hint"></div>
-                            <div class="hero-readouts is-hidden" id="hero-readouts">
-                              <div class="ro"><span class="k">Elapsed</span><span class="v" id="hero-elapsed">—</span></div>
-                              <div class="ro"><span class="k">File size</span><span class="v" id="hero-size">—</span></div>
-                              <div class="ro"><span class="k">Bitrate</span><span class="v" id="hero-bitrate">—</span></div>
-                            </div>
-                            <div class="hero-actions" id="hero-actions"></div>
-                          </div>
-                          <div class="hero-right">
-                            <div class="preview" id="hero-preview">
-                              <span class="preview-chip" id="preview-chip">OBS scene</span>
-                              <span class="preview-label">SCENE PREVIEW</span>
-                              <span class="preview-video" id="preview-video"></span>
-                            </div>
-                            <div class="preview-info">
-                              <span class="pi-icon"></span>
-                              <span id="preview-info">No scene — OBS offline</span>
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    </section>
-                    </div>
-                  </div>
-                </article>
+              <section class="cluster" id="hero" aria-label="Live session">
+                <p class="state" id="hero-badge"><i class="dot"></i><span id="hero-eyebrow">OBS disconnected</span></p>
+                <h2 class="now" id="hero-title">Looking for OBS</h2>
+                <p class="source" id="hero-source"></p>
+                <div class="readouts is-hidden" id="hero-readouts">
+                  <canvas class="clock" id="hero-clock" aria-hidden="true"></canvas>
+                  <span class="visually-hidden">Elapsed <span id="hero-elapsed">—</span></span>
+                </div>
+                <p class="hint" id="hero-hint"></p>
+                <div class="hero-actions" id="hero-actions"></div>
+              </section>
 
-                <article class="dash-block" data-block="stats" id="block-stats">
-                  <div class="dash-chrome" hidden>
-                    <div class="dash-strip">
-                      <button class="dash-strip-grip no-drag" type="button" data-strip="stats"
-                              aria-label="Reorder Session stats"><span class="dash-strip-label">Session stats</span></button>
-                      <div class="dash-span-ctrl">
-                        <button class="dash-span no-drag" type="button" data-span="6">½</button>
-                        <button class="dash-span no-drag" type="button" data-span="8">⅔</button>
-                        <button class="dash-span no-drag" type="button" data-span="12">Full</button>
-                      </div>
-                      <button class="dash-strip-close no-drag" type="button" title="Remove module" aria-label="Remove module">&#x2715;</button>
-                    </div>
+              <!-- OBS view. A real still from OBS or a sentence, never a drawing. -->
+              <section class="view" id="view" aria-label="OBS view" hidden>
+                <div class="stand" id="stand">
+                  <div class="screen" id="hero-preview">
+                    <canvas class="resolve" id="view-resolve" aria-hidden="true"></canvas>
+                    <p class="view-empty" id="view-empty"></p>
                   </div>
-                  <div class="dash-body-wrap">
-                    <div class="dash-body">
-                      <section class="tiles" id="tiles"></section>
-                    </div>
-                  </div>
-                </article>
-
-                <article class="dash-block" data-block="activity" id="block-activity">
-                  <div class="dash-chrome" hidden>
-                    <div class="dash-strip">
-                      <button class="dash-strip-grip no-drag" type="button" data-strip="activity"
-                              aria-label="Reorder Activity"><span class="dash-strip-label">Activity</span></button>
-                      <div class="dash-span-ctrl">
-                        <button class="dash-span no-drag" type="button" data-span="6">½</button>
-                        <button class="dash-span no-drag" type="button" data-span="8">⅔</button>
-                        <button class="dash-span no-drag" type="button" data-span="12">Full</button>
-                      </div>
-                      <button class="dash-strip-close no-drag" type="button" title="Remove module" aria-label="Remove module">&#x2715;</button>
-                    </div>
-                  </div>
-                  <div class="dash-body-wrap">
-                    <div class="dash-body dash-body-grow">
-                    <section class="card grow" id="activity-card">
-                      <div class="card-core">
-                        <div class="card-head">
-                          <span class="eyebrow">Activity</span>
-                          <div class="activity-tools">
-                            <button class="chip-btn no-drag" id="btn-log-filter">All tags</button>
-                            <button class="chip-btn no-drag" id="btn-copy-log">Copy log</button>
-                          </div>
-                        </div>
-                        <div class="rule"></div>
-                        <div class="log" id="activity"></div>
-                      </div>
-                    </section>
-                    </div>
-                  </div>
-                </article>
-                <!-- Add module is a grid tile, not a titlebar chip row: it
-                     grows into the space the removed modules just freed
-                     instead of reflowing the pane header. -->
-                <div class="dash-add-tile" id="dash-add-tile" hidden></div>
-              </div>
-              <div class="dash-drag-ghost" id="dash-drag-ghost" hidden></div>
-              <div class="dash-toast" id="dash-toast" hidden></div>
-              <div class="visually-hidden" id="dash-live" aria-live="polite" aria-atomic="true"></div>
+                </div>
+                <p class="view-info"><span id="preview-info"></span><span id="preview-video"></span></p>
+              </section>
             </div>
 
-            <!-- 2b Clips -->
+            <!-- Activity log. Reached from Settings and from search. -->
+            <div class="pane-body" data-pane="activity" id="pane-activity" hidden>
+              <section class="card grow" id="activity-card">
+                <div class="card-core">
+                  <div class="log" id="activity"></div>
+                </div>
+              </section>
+            </div>
+
+            <!-- 2b Clips: today on one line, then the pictures. -->
             <div class="pane-body" data-pane="clips" id="pane-clips" hidden>
-              <section class="card">
-                <div class="card-core">
-                  <div class="card-head">
-                    <span class="eyebrow">Session ribbon</span>
-                    <span class="card-meta" id="ribbon-meta"></span>
-                  </div>
-                  <div class="ribbon" id="ribbon"></div>
-                  <div class="ribbon-axis" id="ribbon-axis"></div>
-                  <div class="ribbon-legend" id="ribbon-legend" hidden></div>
-                </div>
+              <section class="today" aria-label="Recorded today">
+                <p class="today-line" id="ribbon-meta"></p>
+                <div class="ribbon" id="ribbon"></div>
+                <div class="ribbon-axis" id="ribbon-axis"></div>
               </section>
-              <section class="card grow clips-main">
-                <div class="card-core clips-layout">
-                  <aside class="clips-sidebar">
-                    <div class="card-head clips-side-head">
-                      <span class="eyebrow">By game</span>
-                    </div>
-                    <div class="clips-games" id="clip-games"></div>
-                    <button class="pill ghost no-drag clips-reveal-root" id="btn-reveal-root" type="button">Reveal recording root</button>
-                  </aside>
-                  <div class="clips-table-wrap">
-                    <div class="clips-table-head">
-                      <span>Clip</span>
-                      <span>Length</span>
-                      <span>Size</span>
-                      <span>Recorded</span>
-                      <span>Actions</span>
-                    </div>
-                    <div class="rows clips-rows" id="rows"></div>
-                    <div class="clips-foot" id="clips-foot"></div>
-                  </div>
-                </div>
-              </section>
+              <div class="wall" id="rows"></div>
+              <footer class="clips-foot">
+                <span id="fc-days"></span><span id="fc-rate"></span>
+                <button class="text-btn no-drag" id="btn-reveal-root" type="button">Open recordings folder</button>
+              </footer>
             </div>
 
-            <!-- 2d Games -->
+            <!-- 2d Games: a list, and the one you picked. -->
             <div class="pane-body" data-pane="games" id="pane-games" hidden>
-              <section class="card" id="pending-card">
-                <div class="card-core pending-core" id="pending-core"></div>
-              </section>
-              <div class="games-cols">
-                <section class="card grow">
-                  <div class="card-core">
-                    <div class="card-head">
-                      <span class="eyebrow" id="games-head">Games</span>
-                    </div>
-                    <div class="glist" id="games-list"></div>
-                    <div class="list-foot" id="games-foot"></div>
-                  </div>
-                </section>
-                <section class="card grow profile-panel" id="profile-panel">
-                  <div class="card-core">
-                    <div class="card-head">
-                      <span class="eyebrow">Profile</span>
-                      <span class="card-meta" id="profile-meta"></span>
-                    </div>
-                    <div class="profile-body" id="profile-body">
-                      <div class="empty profile-empty">Select a game to edit its encoder profile.</div>
-                    </div>
-                  </div>
-                </section>
-                <section class="card grow">
-                  <div class="card-core">
-                    <div class="card-head">
-                      <span class="eyebrow" id="nongames-head">Not games</span>
-                    </div>
-                    <div class="glist" id="nongames-list"></div>
-                    <div class="list-foot" id="nongames-foot"></div>
-                  </div>
-                </section>
+              <section class="pending" id="pending-core" hidden></section>
+              <div class="split">
+                <aside class="side">
+                  <div class="seg no-drag" id="games-tab" role="group" aria-label="Which list"></div>
+                  <div class="glist" id="games-list"></div>
+                </aside>
+                <section class="detail" id="profile-body" aria-label="Selected game"></section>
               </div>
             </div>
 
-            <!-- Remote streaming — Moonlight + Tailscale -->
+            <!-- Remote streaming: Moonlight + Tailscale -->
             <div class="pane-body" data-pane="remote" id="pane-remote" hidden>
-              <p class="remote-blurb" id="remote-blurb"></p>
-              <div class="remote-grid">
-                <section class="card remote-card remote-card--moon">
-                  <div class="card-core">
-                    <div class="remote-card-head">
-                      <span class="remote-dot" id="moon-dot" data-state="unknown"></span>
-                      <span class="eyebrow">Moonlight</span>
-                      <span class="remote-ver" id="moon-ver" hidden></span>
-                    </div>
-                    <div class="moon-stage">
-                      <div class="moon-orb" id="moon-orb" data-state="unknown" aria-hidden="true">
-                        <span class="moon-orb-ring"></span>
-                        <span class="moon-orb-core"></span>
-                      </div>
-                      <div class="moon-copy">
-                        <div class="remote-status" id="moon-status">—</div>
-                        <div class="remote-detail" id="moon-detail"></div>
-                        <div class="remote-note" id="moon-note" hidden></div>
-                      </div>
-                    </div>
-                    <div class="moon-host" id="moon-host" hidden>
-                      <span class="moon-host-k">Last host</span>
-                      <span class="moon-host-name" id="moon-host-name"></span>
-                      <span class="moon-host-addr" id="moon-host-addr"></span>
-                    </div>
-                    <div class="remote-target" id="moon-target" hidden></div>
-                    <div class="remote-actions" id="moon-actions">
-                      <button class="pill primary no-drag" id="btn-moon-connect" type="button" disabled>Connect</button>
-                      <button class="pill ghost no-drag" id="btn-moon-disconnect" type="button" disabled>Disconnect</button>
-                      <button class="pill ghost no-drag" id="btn-moon-open" type="button" disabled>Open Moonlight</button>
-                    </div>
-                    <div class="remote-action-msg" id="moon-action-msg" hidden></div>
+              <div class="column">
+                <section class="stream" id="moon" data-state="unknown">
+                  <i class="stream-dot" aria-hidden="true"></i>
+                  <h2 class="stream-title" id="moon-status">—</h2>
+                  <p class="stream-detail" id="moon-detail"></p>
+                  <div class="remote-actions" id="moon-actions">
+                    <button class="pill primary no-drag" id="btn-moon-connect" type="button" hidden>Connect</button>
+                    <button class="pill no-drag" id="btn-moon-disconnect" type="button" hidden>Disconnect</button>
+                    <button class="text-btn no-drag" id="btn-moon-open" type="button" hidden>Open Moonlight</button>
+                    <button class="text-btn no-drag" id="btn-moon-setup" type="button">Streaming settings</button>
                   </div>
+                  <p class="remote-action-msg" id="moon-action-msg" hidden></p>
                 </section>
-                <section class="card remote-card">
-                  <div class="card-core">
-                    <div class="remote-card-head">
-                      <span class="remote-dot" id="tail-dot" data-state="unknown"></span>
-                      <span class="eyebrow">Tailscale</span>
-                    </div>
-                    <div class="remote-status" id="tail-status">—</div>
-                    <div class="remote-detail" id="tail-detail"></div>
-                    <div class="remote-meta" id="tail-meta" hidden></div>
-                    <ul class="remote-peers" id="tail-peers" hidden></ul>
+                <section class="devices">
+                  <div class="devices-head">
+                    <h2 class="section-title">Devices</h2>
+                    <span class="quiet-text" id="tail-status"></span>
                   </div>
+                  <ul class="remote-peers" id="tail-peers"></ul>
+                  <p class="quiet-text" id="tail-offline" hidden></p>
                 </section>
+                <p class="quiet-text" id="remote-offload" hidden></p>
               </div>
-              <section class="card remote-foot-card" id="remote-offload-card" hidden>
-                <div class="card-core">
-                  <span class="eyebrow">NAS offload</span>
-                  <div class="remote-detail" id="remote-offload"></div>
-                </div>
-              </section>
             </div>
 
             <!-- 2e Macropad — honest empty -->
@@ -338,32 +154,26 @@
               </section>
             </div>
 
-            <!-- 2c Settings -->
+            <!-- 2c Settings: one group at a time, one setting to a line. -->
             <div class="pane-body" data-pane="settings" id="pane-settings" hidden>
-              <div class="settings-layout">
-                <aside class="settings-nav">
-                  <div class="settings-nav-list" id="settings-nav"></div>
-                  <div class="card settings-file">
-                    <div class="card-core">
-                      <span class="eyebrow">Config file</span>
-                      <div class="cfg-path" id="cfg-path"></div>
-                      <button class="chip-btn no-drag" id="btn-reveal-cfg">Reveal</button>
-                    </div>
-                  </div>
+              <div class="split">
+                <aside class="side">
+                  <nav class="settings-nav" id="settings-nav" aria-label="Settings groups"></nav>
                 </aside>
-                <section class="card grow settings-main">
-                  <div class="card-core" id="settings-host">
-                    <div class="settings-blurb" id="settings-blurb"></div>
-                    <div class="settings-fields" id="settings-fields"></div>
-                    <div class="settings-footer" id="settings-footer"></div>
-                  </div>
+                <section class="settings-main">
+                  <header class="settings-head">
+                    <h1 class="pane-title" id="settings-title"></h1>
+                    <span class="settings-saved" id="settings-saved"></span>
+                    <p class="settings-blurb" id="settings-blurb"></p>
+                  </header>
+                  <div class="settings-footer" id="settings-footer"></div>
+                  <div class="settings-fields" id="settings-fields"></div>
                 </section>
               </div>
             </div>
 
           </div>
-        </main>
-      </div>
+      </main>
     </div>
 
     <!-- 1l first run. Covers the body, not the titlebar: minimise and close
@@ -434,6 +244,15 @@
   </div>
 </div>
 
+<script src="scene.js"></script>
+<script src="icons.js"></script>
+<script src="session.js"></script>
+<script src="look-data.js"></script>
+<script src="recbtn.js"></script>
+<script src="look-core.js"></script>
+<script src="look-stones.js"></script>
+<script src="look-picture.js"></script>
+<script src="look-orbit.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

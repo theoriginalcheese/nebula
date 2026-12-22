@@ -20,7 +20,6 @@ The HUD in the bottom right is the answer to 1 and 2. Watch `frame p50`.
 import ctypes
 import base64
 import os
-import random
 import re
 import sys
 import threading
@@ -49,13 +48,14 @@ from obsauto.app_log import (
 )
 from obsauto.classifier import Classifier
 from obsauto.obs_client import OBSClient
-from obsauto.config import CONFIG_FILE, load_config, save_config
+from obsauto.config import CONFIG_FILE, DEFAULTS, load_config, save_config
 from obsauto.gamesync import GameSync, MultiGameSync, NasGameSync
 from obsauto.clip_catalog import ClipCatalog
 from obsauto.offload import Offloader
 from obsauto.paths import RESOURCE_DIR
 from obsauto import fsprobe
 from obsauto import recycle
+from obsauto import game_art as art_store
 from obsauto import thumbs
 from obsauto import steam_scanner
 from obsauto import classifier as classifier_module
@@ -99,19 +99,12 @@ LOG_TAG_COLORS = {
     "Audio": "#3DDC84",
 }
 
-# 6.8 dashboard blocks the spike actually renders (no replay pane yet).
-SPIKE_DASH_BLOCKS = ("hero", "stats", "activity")
-SPIKE_DASH_LABELS = {
-    "hero": "Live session",
-    "stats": "Session stats",
-    "activity": "Activity",
+# Palette label overrides for panes. dv.PANE_TITLES names the rail; the
+# palette is allowed to call a page something else ("dashboard" reads as
+# "Session" here). Keys must be real dv.PANES entries.
+_PALETTE_PANE_LABELS = {
+    "dashboard": "Session",
 }
-SPIKE_DEFAULT_GRID = [
-    {"id": "hero", "span": 12},
-    {"id": "stats", "span": 6},
-    {"id": "activity", "span": 12},
-]
-_LEGACY_SPAN = {1: 6, 2: 12}
 
 
 def _apply_sync_folder(config):
@@ -281,31 +274,6 @@ class _GameListSync:
             t.start()
 
 
-def normalise_dashboard_layout(saved):
-    """Defend a hand-edited config — same rules as gui.py ``_saved_grid``."""
-    if not isinstance(saved, list) or not saved:
-        return [dict(it) for it in SPIKE_DEFAULT_GRID]
-    cleaned, seen = [], set()
-    for it in saved:
-        if isinstance(it, str):
-            key, span = it, dv.GRID_COLS
-        else:
-            it = it or {}
-            key = it.get("id") or it.get("name")
-            span = it.get("span", dv.GRID_COLS)
-            span = _LEGACY_SPAN.get(span, span)
-        if key not in SPIKE_DASH_BLOCKS or key in seen:
-            continue
-        if span not in dv.SPANS:
-            span = dv.GRID_COLS
-        cleaned.append({"id": key, "span": dv.GRID_COLS if key == "hero" else span})
-        seen.add(key)
-    for block in SPIKE_DASH_BLOCKS:
-        if block not in seen:
-            cleaned.append({"id": block, "span": dv.GRID_COLS})
-    return cleaned
-
-
 def _proc_tree():
     """This process plus every child.
 
@@ -380,7 +348,6 @@ class Api:
         self._moonlight_proc = None
         self._procs = _proc_tree()
         _sample(self._procs)                 # prime cpu_percent's baseline
-        self.seed = random.randrange(1, 2 ** 31)
         self._classifier = Classifier(on_log=self._api_log)
         self._settings_saved_at = None
         self._update_pending = None
@@ -451,7 +418,6 @@ class Api:
         bg = dict(dv.BACKGROUND)
         bg["motion"] = dict(dv.BACKGROUND_MOTION_UNUSED)
         return {
-            "seed": self.seed,
             "background": bg,
             "hero_states": {k: dict(v) for k, v in dv.HERO_STATES.items()},
             "paused_timer_opacity": dv.PAUSED_TIMER_OPACITY,
@@ -471,16 +437,6 @@ class Api:
                            for k in ("obs_host", "obs_port", "obs_password",
                                      "recording_root", "toggle_hotkey")
                            if k in settings_spec.BY_KEY},
-            },
-            "dashboard": {
-                "blocks": list(SPIKE_DASH_BLOCKS),
-                "labels": dict(SPIKE_DASH_LABELS),
-                "default_grid": [dict(it) for it in SPIKE_DEFAULT_GRID],
-                "cols": dv.GRID_COLS,
-                "gap": dv.GRID_GAP,
-                "spans": list(dv.SPANS),
-                "span_labels": dict(dv.SPAN_LABELS),
-                "layout": self._saved_dashboard_layout(),
             },
         }
 
@@ -601,30 +557,6 @@ class Api:
                 self._api_log("[Setup] Couldn't start monitoring: %s" % exc)
         return {"ok": True}
 
-    def _saved_dashboard_layout(self):
-        for key in ("dashboard_layout", "dashboard_grid"):
-            saved = self.cfg.get(key)
-            if isinstance(saved, list) and saved:
-                return normalise_dashboard_layout(saved)
-        return [dict(it) for it in SPIKE_DEFAULT_GRID]
-
-    def set_dashboard_layout(self, layout):
-        """Persist customise-mode edits to config.json."""
-        if not isinstance(layout, list):
-            return {"ok": False, "error": "layout must be a list"}
-        cleaned = normalise_dashboard_layout(layout)
-        self.cfg["dashboard_layout"] = cleaned
-        self.cfg.pop("dashboard_grid", None)
-        save_config(self.cfg)
-        self._settings_saved_at = time.time()
-        order = " · ".join(
-            "%s:%s" % (it["id"], dv.SPAN_LABELS.get(it["span"], it["span"]))
-            for it in cleaned)
-        self._api_log("[Manual] Dashboard layout saved: %s" % order)
-        return {"ok": True, "layout": cleaned,
-                "saved_at": time.strftime("%H:%M:%S",
-                                           time.localtime(self._settings_saved_at))}
-
     def _api_log(self, message):
         if self._host:
             self._host._log(message)
@@ -675,6 +607,13 @@ class Api:
         if not self._host:
             return {"uri": "", "seq": 0, "scene": ""}
         return self._host.preview_still()
+
+    def set_preview_live(self, on):
+        """The OBS view opened or closed; only fetch pictures while it is open."""
+        if not self._host:
+            return {"ok": False}
+        self._host.set_preview_live(bool(on))
+        return {"ok": True}
 
     def bench(self, seconds=10):
         """Average over a window, which is the only honest way to read CPU."""
@@ -801,7 +740,84 @@ class Api:
         return status
 
     def _snapshot_games(self):
-        return self._swr_get("games", self._build_games)
+        return dict(self._swr_get("games", self._build_games),
+                    art_rev=getattr(self, "_art_rev", 1))
+
+    def game_art(self, have=None):
+        """Pictures the page does not have yet, as {game: art}.
+
+        ``have`` maps a game to the version the page holds. A game with no
+        picture is queued here, so a new game finds its own art without
+        anybody asking for it.
+        """
+        have = have if isinstance(have, dict) else {}
+        app_dir = getattr(self._clip_catalog, "_app_dir", None)
+        if not app_dir:
+            return {}
+        worker = self._art_worker_for(app_dir)
+        out = {}
+        for name, appid, posters, programs in self._art_wanted(app_dir):
+            meta = art_store.cached(app_dir, name)
+            # A game with no picture gets another go once it has its first clip.
+            first_clip = False
+            if posters and meta and not meta.get("file"):
+                try:
+                    first_clip = os.path.getmtime(posters[0]) > (meta.get("tried") or 0)
+                except OSError:
+                    pass            # the thumbnail went while we were looking
+            if (first_clip or art_store.needs_retry(meta)
+                    or art_store.custom_changed(app_dir, name, meta)):
+                worker.submit(name, appid=appid, poster=posters, aliases=programs)
+            if not meta or not meta.get("file"):
+                continue
+            version = str(meta.get("mtime") or "")
+            if have.get(name) == version:
+                continue
+            url = art_store.data_url(app_dir, meta)
+            if url:
+                out[name] = {"url": url, "version": version, "src": meta.get("src", ""),
+                             **{k: meta[k] for k in ("ar", "fx", "fy", "col")}}
+        return out
+
+    def _art_worker_for(self, app_dir):
+        worker = getattr(self, "_art_worker", None)
+        if worker is None:
+            def done(name, meta):
+                if meta and meta.get("file"):
+                    self._art_rev = getattr(self, "_art_rev", 1) + 1
+
+            worker = self._art_worker = art_store.ArtWorker(
+                app_dir, on_done=done, on_log=self._api_log,
+                is_busy=lambda: bool(self._host) and self._host.hero_state() in ("recording", "paused"))
+            worker.start()
+        return worker
+
+    def _art_wanted(self, app_dir):
+        """(name, steam appid, newest clip pictures, programs), games with clips first."""
+        appids, programs = {}, {}
+        for exe, info in (self._classifier.snapshot().get("games") or {}).items():
+            if isinstance(info, dict) and info.get("display_name"):
+                programs.setdefault(info["display_name"], []).append(os.path.splitext(exe)[0])
+                appid = str(info.get("appid") or info.get("steam_appid") or "")
+                appids[info["display_name"]] = appids.get(info["display_name"]) or appid
+        posters = {}
+        for c in sorted(self._clips_cache or (), key=lambda c: -c.get("mtime", 0)):
+            mine = posters.setdefault(c["game"], [])
+            if len(mine) >= 12:
+                continue
+            path = thumbs.poster_path(app_dir, c["rel"])
+            if not os.path.exists(path):
+                path = ""
+                if (c.get("location") or "local") == "local" and c.get("path"):
+                    root = self._clips_root or self.cfg.get("recording_root") or ""
+                    path = next((p for p in thumbs.frame_paths(root, c["path"])[1:]
+                                 if os.path.exists(p)), "")
+            if path:
+                mine.append(path)
+        # The shared list also names games this person doesn't have: leave those.
+        mine = {g["name"] for g in self._snapshot_games()["games"] if g.get("mine")}
+        for name in list(posters) + sorted((set(appids) & mine) - set(posters), key=str.lower):
+            yield name, appids.get(name, ""), posters.get(name, []), programs.get(name, ())
 
     def _snapshot_forecast(self):
         return self._swr_get("forecast", self._forecast)
@@ -984,9 +1000,9 @@ class Api:
         pause_reason = self._host.pause_reason() if self._host else None
         connecting = bool(self._host and getattr(self._host, "is_connecting", lambda: False)())
         if state == "paused" and pause_reason == "session":
-            paused_eyebrow = "Paused — stream ended"
+            paused_eyebrow = "Paused, stream ended"
         else:
-            paused_eyebrow = "Paused — idle %d s" % idle
+            paused_eyebrow = "Paused, no input for %d s" % idle
 
         eyebrow = {
             "disconnected": "Connecting" if connecting else "OBS disconnected",
@@ -1152,11 +1168,15 @@ class Api:
         from obsauto import moonlight as moon_mod
 
         available = ts.available()
+        status = ts.status() if available else None
+        ips = [p["ips"][0] for p in (status or {}).get("peer_list") or []
+               if p.get("online") and p.get("ips")]
         return {
             "moon": sd.moonlight_session_active(),
             "log": moon_mod.log_details(),
             "ts_available": available,
-            "ts_status": ts.status() if available else None,
+            "ts_status": status,
+            "stream_ips": moon_mod.streamable(ips) if self.cfg.get("remote_page") else (),
         }
 
     def _remote(self):
@@ -1224,6 +1244,8 @@ class Api:
             "client_running": client_running or moon is True,
             "needs_host": not bool(host_cfg),
         }
+        own_app = (self.cfg.get("remote_app_path") or "").strip()
+        moonlight["own_app"] = os.path.splitext(os.path.basename(own_app))[0]
 
         # Quiet extras — version in the header, host as its own chip.
         moonlight["version"] = log.get("version") or ""
@@ -1256,6 +1278,7 @@ class Api:
                 rows.append({
                     "name": name,
                     "ip": ips[0] if ips else "",
+                    "streams": bool(ips and ips[0] in probe["stream_ips"]),
                     "status": status,
                     "online": bool(p.get("online")),
                     "active": bool(p.get("active")),
@@ -1420,11 +1443,26 @@ class Api:
             ),
         }
 
-    def moonlight_connect(self):
-        """Start Moonlight hidden; reveal only once the video stream is live."""
+    def remote_app_open(self):
+        """Open the streaming app the user chose in place of Moonlight."""
+        path = (self.cfg.get("remote_app_path") or "").strip()
+        if not os.path.isfile(path):
+            return {"ok": False, "error": "That streaming app isn't there any more. "
+                                          "Pick it again in Settings, under Remote streaming."}
+        try:
+            subprocess_open(path)
+        except OSError as exc:
+            return {"ok": False, "error": "Couldn't open it: %s" % exc}
+        return {"ok": True}
+
+    def moonlight_connect(self, host=""):
+        """Start Moonlight hidden; reveal only once the video stream is live.
+
+        `host` is the PC picked on the Remote page; without it, the saved one.
+        """
         from obsauto import moonlight as moon_mod
 
-        host = (self.cfg.get("moonlight_host") or "").strip()
+        host = (host or self.cfg.get("moonlight_host") or "").strip()
         app = (self.cfg.get("moonlight_app") or "").strip() or "Desktop"
         path = (self.cfg.get("moonlight_path") or "").strip()
         mode = (self.cfg.get("moonlight_display_mode") or "borderless").strip()
@@ -1568,6 +1606,7 @@ class Api:
                 "choices": list(field.choices or ()),
                 "value": _settings_display(field, raw),
                 "unit": "seconds" if field.key.endswith("_seconds") else "",
+                "advanced": field.key in settings_spec.ADVANCED_KEYS,
             })
         saved = ""
         if self._settings_saved_at:
@@ -1593,19 +1632,15 @@ class Api:
             value = self.cfg.get(key)
             return value if value in menu else fallback
 
+        motion = pick("appearance_motion", dv.MOTION_MODES, dv.MOTION_DEFAULT)
         return {
-            "accent": pick("appearance_accent", dv.ACCENTS, dv.ACCENT_DEFAULT),
             "density": pick("appearance_density", dv.DENSITIES, dv.DENSITY_DEFAULT),
             "radius": pick("appearance_radius", dv.RADII, dv.RADIUS_DEFAULT),
-            "motion": pick("appearance_motion", dv.MOTION_MODES, dv.MOTION_DEFAULT),
-            "glass": pick("appearance_glass", dv.GLASS_MODES, dv.GLASS_DEFAULT),
-            "glow": pick("appearance_glow", dv.GLOW_MODES, dv.GLOW_DEFAULT),
-            "stars": pick("appearance_stars", dv.STAR_MODES, dv.STAR_DEFAULT),
-            "chrome": pick("appearance_chrome", dv.CHROME_MODES, dv.CHROME_DEFAULT),
-            "orbit": pick("appearance_orbit", dv.ORBIT_MODES, dv.ORBIT_DEFAULT),
+            "motion": motion,
+            "scene": pick("appearance_scene", dv.SCENES, dv.SCENE_DEFAULT),
+            "layout": pick("appearance_layout", dv.LAYOUTS, dv.LAYOUT_DEFAULT),
             "densities": dict(dv.DENSITIES),
             "radii": dict(dv.RADII),
-            "star_mults": dict(dv.STAR_MODES),
         }
 
     def _settings_obs_footer(self):
@@ -1827,10 +1862,10 @@ class Api:
             "Record anyway": self._host._toggle_record,
             "Pause monitoring": self._host.pause_monitoring,
             "Resume monitoring": self._host.resume_monitoring,
-            "Stop recording": self._host._toggle_record,
+            "Stop recording": lambda: self._host._transport("stop"),
             "Pause": self._host._toggle_pause,
             "Resume": self._host._toggle_pause,
-            "Stop & save": self._host._toggle_record,
+            "Stop & save": lambda: self._host._transport("stop"),
         }
         fn = routes.get(label)
         if not fn:
@@ -1913,6 +1948,7 @@ class Api:
         return {"ok": True, "value": _settings_display(field, value),
                 "saved_at": time.strftime("%H:%M:%S",
                                           time.localtime(self._settings_saved_at)),
+                "appearance": self.appearance(),
                 "restart": bool(field.restart)}
 
     def check_for_update(self):
@@ -2260,8 +2296,14 @@ class Api:
         add = rows.append
 
         for pane in dv.PANES:
-            add(palette_mod.Row("Actions", "Go to %s" % dv.PANE_TITLES.get(pane, pane.title()),
+            if pane == "remote" and not self.cfg.get("remote_page"):
+                continue
+            add(palette_mod.Row("Actions", "Go to %s" % _PALETTE_PANE_LABELS.get(pane, pane.title()),
                                 ("goto", pane), hint="pane"))
+        # A page the window opens but the rail does not list (dv.PANES stays
+        # the rail's). "activity" is reachable from here and nowhere else.
+        add(palette_mod.Row("Actions", "Go to Activity log",
+                            ("goto", "activity"), hint="pane"))
 
         host = self._host
         state = host.tray_status()["state"] if host else "disconnected"
@@ -2409,7 +2451,9 @@ class Api:
         if ":" in raw:
             pane, group = raw.split(":", 1)
             pane, group = pane.strip(), group.strip()
-        if pane in ("dashboard", "clips", "games", "remote", "macropad", "settings"):
+        # "activity" is a page the window opens but dv.PANES does not list.
+        if pane in ("dashboard", "clips", "games", "remote", "macropad",
+                    "settings", "activity"):
             out = {"pane": pane}
             if group:
                 out["group"] = group
@@ -2919,6 +2963,26 @@ class Api:
             cache[key] = url
         return url
 
+    def _games_here(self):
+        """{name key: when it was last played} for this person's own games.
+
+        Everybody pulls the same shared list of known games, so being on the
+        list doesn't mean this person has the game. Installed through Steam or
+        played with Nebula running does. Games with clips are added by the page.
+        """
+        from obsauto import steam_scanner
+        here = {}
+        try:
+            for app in steam_scanner.scan_app_manifests().values():
+                here[art_store._norm_name(app["name"])] = app.get("last_played") or 0
+            for row in session_log.read():
+                if row.get("game"):
+                    key = art_store._norm_name(row["game"])
+                    here[key] = max(here.get(key, 0), int(row.get("ts") or 0))
+        except Exception as exc:
+            self._api_log("[Games] Couldn't tell which games are yours: %s" % exc)
+        return here
+
     def _build_games(self):
         snap = self._classifier.snapshot()
         games_raw, non_raw = snap.get("games", {}), snap.get("non_games", {})
@@ -2933,10 +2997,13 @@ class Api:
             entry = by_name.setdefault(name, {"exes": [], "source": source,
                                               "appid": str(appid or "")})
             entry["exes"].append(key)
+            if source != "shared":
+                entry["source"] = source    # one they added themselves counts
             if not entry["appid"] and appid:
                 entry["appid"] = str(appid)
 
         games = []
+        here = self._games_here()
         default_capture = "record"
         raw_default = (self.cfg.get("default_capture_mode") or "record").strip().lower()
         if raw_default in ("record", "buffer", "both"):
@@ -2956,6 +3023,8 @@ class Api:
                 "meta": e["appid"] or e["source"] or e["exes"][0],
                 "icon": self._icon_url(e["exes"][0], name),
                 "capture": capture,
+                "mine": e["source"] != "shared" or art_store._norm_name(name) in here,
+                "played": here.get(art_store._norm_name(name), 0),
             })
 
         keep = {p.lower() for p in self.cfg.get("keep_alive_audio_processes", [])}
@@ -3355,8 +3424,8 @@ class Api:
                 candidates.append((c.get("mtime", 0), rel, src))
         newest = []
         probes = 0
-        for _, rel, src in sorted(candidates, key=lambda item: item[0], reverse=True):
-            if thumbs.have_poster(app_dir, rel):
+        for mtime, rel, src in sorted(candidates, key=lambda item: item[0], reverse=True):
+            if thumbs.have_poster(app_dir, rel) and not self._needs_length(mtime, rel, src):
                 continue
             probes += 1
             if os.path.isfile(src):
@@ -3370,20 +3439,26 @@ class Api:
         def worker():
             try:
                 for rel, src in newest:
-                    if thumbs.have_poster(app_dir, rel):
-                        continue
                     seconds = self._clip_durations.get(src)
                     if not seconds:
                         seconds = thumbs.duration_of(src)
+                        self._clip_durations[rel] = seconds or None
                         if seconds:
                             self._clip_durations[src] = seconds
-                            self._clip_durations[rel] = seconds
-                    if thumbs.extract_poster(app_dir, rel, src, duration=seconds):
+                    if thumbs.have_poster(app_dir, rel):
+                        self._thumbs_added += bool(seconds)
+                    elif thumbs.extract_poster(app_dir, rel, src, duration=seconds):
                         self._thumbs_added += 1
             finally:
                 self._poster_scan_busy = False
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def _needs_length(self, mtime, rel, src):
+        """Today's clips need a length for the line on the Clips page. Lengths
+        are only kept in memory, so ask once more after a restart."""
+        return (mtime >= session_log.day_start() and rel not in self._clip_durations
+                and not self._clip_durations.get(src))
 
     def _clips_panel(self):
         self._seed_clips_from_index()
@@ -3635,6 +3710,10 @@ def _slow_sections(timings, limit=4):
 def _settings_display(field, value):
     if field.kind == "bool":
         return "on" if value else "off"
+    # A stored value the menu no longer offers (an old "aurora" motion, say)
+    # shows as the default, which is what appearance() uses for it.
+    if field.group == "appearance" and field.kind == "choice" and value not in field.choices:
+        value = DEFAULTS[field.key]
     rendered = settings_spec.render(field, value)
     if field.key.endswith("_seconds") and rendered != "":
         return "%s s" % rendered

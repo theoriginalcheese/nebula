@@ -1,9 +1,12 @@
 /* Nebula spike - front end.
  *
  * Three jobs:
- *   1. build the backdrop from the BACKGROUND spec Python hands over
+ *   1. switch pages and keep the chrome honest
  *   2. bind real data from the existing obsauto modules
  *   3. measure, because the only reason this spike exists is the numbers
+ *
+ * scene.js draws the background, session.js owns the Session page and tells
+ * the scene what to do, icons.js holds the pixel icons.
  */
 
 const $ = (id) => document.getElementById(id);
@@ -17,22 +20,19 @@ const $ = (id) => document.getElementById(id);
 })();
 
 const PANE_META = {
-  dashboard: { title: "Dashboard", eyebrow: "Live session",
-    actions: [["btn-open-folder", "Open folder"], ["btn-rescan", "Rescan Steam"]] },
-  clips:     { title: "Clips", eyebrow: "Recorded this session",
-    actions: "clips" },
-  games:     { title: "Games", eyebrow: "What the classifier has learned",
-    actions: [["btn-rescan", "Rescan library"]] },
-  remote:    { title: "Remote streaming", eyebrow: "Moonlight · Tailscale",
-    actions: [] },
-  macropad:  { title: "Macropad", eyebrow: "No HID layer",
-    actions: [] },
-  settings:  { title: "Settings", eyebrow: "Writes config.json on blur",
-    actions: [] },
+  dashboard: { title: "Session", actions: [] },
+  clips:     { title: "Clips", actions: "clips" },
+  games:     { title: "Games", actions: "games" },
+  remote:    { title: "Remote", actions: [] },
+  settings:  { title: "Settings", actions: [] },
+  // Reached from Settings and from search, so Settings stays lit in the bar.
+  activity:  { title: "Activity log", tab: "settings",
+    actions: [["btn-log-filter", "All tags"], ["btn-copy-log", "Copy log"]] },
+  macropad:  { title: "Macropad", tab: "settings", actions: [] },
 };
 
 let currentPane = "dashboard";
-let settingsGroup = "obs";
+let settingsGroup = "appearance";
 let bootCfg = null;
 let lastSnapshot = null;
 /* First successful snapshot. Until then we refuse .asleep — otherwise a
@@ -43,721 +43,9 @@ let dataReady = false;
 let clipState = { game: "", query: "", sort: "Newest" };
 let paletteState = { open: false, query: "", index: 0, flat: [], total: 0, groups: [] };
 let profileState = { basename: "", name: "", profile: null, summary: "", gb: null };
+let gamesState = { tab: "games", query: "" };
+let settingsAdvanced = false;
 let pendingGameSelect = "";
-
-/* --- dashboard customise (6.8) ----------------------------------------- */
-
-const HERO_SPAN_LOCK = "Live session is always full width";
-const DASH_TOAST_MS = 6000;
-// Must match .dash-drag-ghost.is-compact in app.css - the drag needs the
-// number before the element has been laid out at it.
-const DASH_GHOST_COMPACT = [200, 44];
-
-let dashMeta = null;
-/* Used when config() has not landed yet. showPane always paints the add-module
-   tile, and that tile reads dashMeta.blocks. A null here used to throw, and
-   the throw sat in the same try as the snapshot poll — so one failed boot
-   call left "Looking for OBS" / "data stuck" on screen until restart.
-   Numbers match obsauto/design_v3.py GRID_COLS / SPANS and SPIKE_DEFAULT_GRID. */
-const DASH_FALLBACK = {
-  blocks: ["hero", "stats", "activity"],
-  labels: { hero: "Live session", stats: "Session stats", activity: "Activity" },
-  default_grid: [
-    { id: "hero", span: 12 },
-    { id: "stats", span: 6 },
-    { id: "activity", span: 12 },
-  ],
-  cols: 12,
-  gap: 16,
-  spans: [6, 8, 12],
-  span_labels: { 6: "½", 8: "⅔", 12: "Full" },
-  layout: [
-    { id: "hero", span: 12 },
-    { id: "stats", span: 6 },
-    { id: "activity", span: 12 },
-  ],
-};
-let dashLayout = [];
-let dashEditing = false;
-let dashLayoutBeforeEdit = null;
-let dashDrag = null;
-let dashKbdHeld = null;
-let dashRecentlyRemoved = null;
-let dashUndoLayout = null;
-let dashToastTimer = null;
-
-function dashBlockEl(id) {
-  return document.querySelector(`.dash-block[data-block="${id}"]`);
-}
-
-function cloneDashLayout(src) {
-  return (src || []).map((it) => ({ id: it.id, span: it.span }));
-}
-
-function spanOf(id) {
-  const it = dashLayout.find((x) => x.id === id);
-  if (!it) return dashMeta ? dashMeta.cols : 12;
-  return id === "hero" ? (dashMeta ? dashMeta.cols : 12) : it.span;
-}
-
-function packGridRows(layout) {
-  const cols = dashMeta.cols;
-  const rows = [];
-  let row = [];
-  let used = 0;
-  for (const item of layout) {
-    let span = item.id === "hero" ? cols : item.span;
-    if (used + span > cols) {
-      rows.push(row);
-      row = [];
-      used = 0;
-    }
-    row.push({ id: item.id, span });
-    used += span;
-  }
-  if (row.length) rows.push(row);
-  return rows;
-}
-
-function flipBlocks(ids) {
-  const grid = $("dash-grid");
-  if (!grid) return;
-  const before = new Map();
-  for (const id of ids) {
-    const el = dashBlockEl(id);
-    if (el) before.set(id, el.getBoundingClientRect());
-  }
-  requestAnimationFrame(() => {
-    for (const id of ids) {
-      const el = dashBlockEl(id);
-      const prev = before.get(id);
-      if (!el || !prev) continue;
-      const next = el.getBoundingClientRect();
-      const dx = prev.left - next.left;
-      const dy = prev.top - next.top;
-      if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) continue;
-      el.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
-      el.style.transition = "none";
-      requestAnimationFrame(() => {
-        el.style.transition = "";
-        el.style.transform = "";
-      });
-    }
-  });
-}
-
-function updateSpanControls() {
-  for (const item of dashLayout) {
-    const el = dashBlockEl(item.id);
-    if (!el) continue;
-    const locked = item.id === "hero";
-    el.style.setProperty("--block-span", String(locked ? dashMeta.cols : item.span));
-    el.querySelectorAll(".dash-span").forEach((btn) => {
-      const s = parseInt(btn.dataset.span, 10);
-      // The hero's full width is a rule, so show it as one. Hiding the segment
-      // made a deliberate constraint look like a missing control.
-      btn.disabled = locked;
-      btn.title = locked ? HERO_SPAN_LOCK : "";
-      btn.classList.toggle("is-active", locked ? s === dashMeta.cols : item.span === s);
-    });
-  }
-}
-
-function reorderDashDom() {
-  const grid = $("dash-grid");
-  if (!grid) return;
-  for (const item of dashLayout) {
-    const el = dashBlockEl(item.id);
-    if (el) grid.appendChild(el);
-  }
-  // The Add module tile is part of the grid, so it has to stay last.
-  const tile = $("dash-add-tile");
-  if (tile) grid.appendChild(tile);
-}
-
-function syncDashBlockVisibility() {
-  if (!dashMeta) return;
-  const placed = new Set(dashLayout.map((it) => it.id));
-  for (const id of dashMeta.blocks || []) {
-    const el = dashBlockEl(id);
-    if (el) el.hidden = !placed.has(id);
-  }
-}
-
-/* Add module belongs in the grid, not the titlebar row.
-
-   It used to be a wrapping chip row inside .pane-header-tools capped at 420px:
-   remove enough modules and it wrapped to a second line, grew the 62px pane
-   header and shoved the title sideways. The one piece of chrome that must
-   never move was the one this reflowed. As a half-width tile in the last grid
-   slot it grows into the space the removed modules just freed. */
-function paintAddModuleTile() {
-  const tile = $("dash-add-tile");
-  if (!tile || !dashMeta) return;
-  const placed = new Set(dashLayout.map((it) => it.id));
-  const missing = (dashMeta.blocks || []).filter((id) => !placed.has(id));
-  if (!missing.length || !dashEditing || currentPane !== "dashboard") {
-    tile.hidden = true;
-    tile.dataset.painted = "";
-    tile.innerHTML = "";
-    return;
-  }
-  tile.hidden = false;
-  tile.style.setProperty("--block-span", String(dashMeta.spans[0] || 6));
-  // applyDashLayout runs on every index change during a drag, and rebuilding
-  // this markup each time threw away the chip the pointer was on. Repaint only
-  // when what it lists actually changes.
-  const signature = missing.join(",") + "|" + (dashRecentlyRemoved || "");
-  if (tile.dataset.painted === signature) return;
-  tile.dataset.painted = signature;
-  tile.innerHTML = `<span class="eyebrow">Add module</span>
-    <div class="dash-add-chips">` +
-    missing.map((id) => {
-      const recent = id === dashRecentlyRemoved;
-      const label = dashMeta.labels[id] || id;
-      return `<button class="dash-add-chip no-drag${recent ? " is-recent" : ""}" type="button"
-        data-add="${esc(id)}" title="Drag into place, or click to add">${esc(label)}</button>`;
-    }).join("") + `</div>
-    <span class="dash-add-hint">Drag one into the grid to place it</span>`;
-}
-
-/* One region, one whole sentence at a time. Keyboard reordering is invisible
-   without it - the strip had a focus ring and nothing to announce. */
-function dashAnnounce(text) {
-  const live = $("dash-live");
-  if (live) live.textContent = text;
-}
-
-function dashPositionText(id) {
-  const i = dashLayout.findIndex((it) => it.id === id);
-  const label = (dashMeta.labels || {})[id] || id;
-  const span = spanOf(id);
-  const width = (dashMeta.span_labels || {})[span] || `${span} of ${dashMeta.cols}`;
-  return `${label}, position ${i + 1} of ${dashLayout.length}, ${width} width`;
-}
-
-/* Where a block lands is arithmetic, not something to discover by mutating the
-   live layout and reading it back. The old measureBlockRect() did the latter:
-   two full DOM reorders plus two forced synchronous layouts for one marker
-   position - the Tk "any change costs a composite" problem, rebuilt in a
-   browser. Measure the column width and the block heights once at drag start,
-   then answer every later question from packGridRows() and a few adds. */
-function dashGridMetrics() {
-  const grid = $("dash-grid");
-  const pane = $("pane-dashboard");
-  if (!grid || !pane || !dashMeta) return null;
-  const cols = dashMeta.cols;
-  const gr = grid.getBoundingClientRect();
-  const pr = pane.getBoundingClientRect();
-  const cs = getComputedStyle(grid);
-  const gap = parseFloat(cs.columnGap) || 0;
-  const rowGap = parseFloat(cs.rowGap) || gap;
-  const heights = new Map();
-  for (const it of dashLayout) {
-    const el = dashBlockEl(it.id);
-    if (el) heights.set(it.id, el.getBoundingClientRect().height);
-  }
-  return {
-    left: gr.left - pr.left,
-    top: gr.top - pr.top,
-    // The pane's own origin, so converting a client point to pane coordinates
-    // during the drag is subtraction rather than a getBoundingClientRect() -
-    // which, right after a DOM reorder, is a forced synchronous layout on
-    // every single pointermove.
-    paneLeft: pr.left,
-    paneTop: pr.top,
-    colW: (gr.width - gap * (cols - 1)) / cols,
-    gap,
-    rowGap,
-    heights,
-  };
-}
-
-/* An ordered layout -> the row bands and the box of every block in it, in pane
-   coordinates. Pure: it reads nothing from the DOM. */
-function dashRowBoxes(layout, m) {
-  const rows = [];
-  let y = 0;
-  for (const packed of packGridRows(layout)) {
-    let col = 0;
-    let rowH = 0;
-    const items = [];
-    for (const it of packed) {
-      const h = m.heights.get(it.id) || 0;
-      items.push({
-        id: it.id,
-        left: m.left + col * (m.colW + m.gap),
-        width: it.span * m.colW + (it.span - 1) * m.gap,
-        height: h,
-      });
-      col += it.span;
-      if (h > rowH) rowH = h;
-    }
-    rows.push({ top: m.top + y, height: rowH, items });
-    y += rowH + m.rowGap;
-  }
-  return rows;
-}
-
-function applyDashLayout(layout, opts) {
-  opts = opts || {};
-  const prevIds = dashLayout.map((it) => it.id);
-  dashLayout = cloneDashLayout(layout);
-  reorderDashDom();
-  syncDashBlockVisibility();
-  updateSpanControls();
-  paintAddModuleTile();
-  if (opts.animate !== false) {
-    const moved = dashLayout.map((it) => it.id).filter((id) => prevIds.includes(id));
-    flipBlocks(moved);
-  }
-}
-
-function buildGridOverlay() {
-  const host = $("dash-grid-overlay");
-  if (!host || host.childElementCount) return;
-  const cols = dashMeta ? dashMeta.cols : 12;
-  host.innerHTML = Array.from({ length: cols }, () => "<span></span>").join("");
-}
-
-function setDashEditing(on, commit) {
-  const pane = $("pane-dashboard");
-  const btn = $("btn-customise");
-  if (!pane) return;
-  const was = dashEditing;
-  dashEditing = on;
-  if (on && !was) dashLayoutBeforeEdit = cloneDashLayout(dashLayout);
-  pane.classList.toggle("is-editing", on);
-  if (btn) {
-    btn.textContent = on ? "Done" : "Customise";
-    btn.classList.toggle("is-active", on);
-  }
-  pane.querySelectorAll(".dash-chrome").forEach((el) => {
-    if (on) el.removeAttribute("hidden");
-    else el.setAttribute("hidden", "");
-  });
-  const overlay = $("dash-grid-overlay");
-  if (overlay) overlay.classList.toggle("is-visible", on);
-  if (was === on) return;
-  if (!on) {
-    const before = cloneDashLayout(dashLayoutBeforeEdit || dashLayout);
-    const layout = commit === false ? before : cloneDashLayout(dashLayout);
-    dashDragCleanup();
-    if (dashKbdHeld) {
-      const held = dashBlockEl(dashKbdHeld);
-      if (held) held.classList.remove("is-kbd-held");
-      dashKbdHeld = null;
-    }
-    dashRecentlyRemoved = null;
-    applyDashLayout(layout, { animate: true });
-    if (commit !== false) {
-      persistDashLayout();
-      // Commit is the only visible exit, so it must be reversible. Without
-      // this an accidental change was unrecoverable and nobody explored.
-      if (!sameDashLayout(before, layout)) {
-        dashUndoLayout = before;
-        showDashToast("Layout saved", true);
-      }
-    } else {
-      dashUndoLayout = null;
-      hideDashToast();
-      dashAnnounce("Customise cancelled, layout restored");
-    }
-  } else {
-    buildGridOverlay();
-    hideDashToast();
-    applyDashLayout(dashLayout, { animate: false });
-    dashAnnounce("Customise mode. Tab to a module, Space to pick it up, "
-      + "arrows to move it, Shift and arrows to resize, Delete to remove it.");
-  }
-  paintAddModuleTile();
-}
-
-function sameDashLayout(a, b) {
-  if (a.length !== b.length) return false;
-  return a.every((it, i) => it.id === b[i].id && it.span === b[i].span);
-}
-
-/* Reset is the other half of "the mode stops being scary": a way back to the
-   shipped arrangement that does not depend on remembering what you changed. */
-function resetDashLayout() {
-  if (!dashEditing || !dashMeta) return;
-  applyDashLayout(cloneDashLayout(dashMeta.default_grid || []));
-  dashRecentlyRemoved = null;
-  dashAnnounce("Layout reset to the default arrangement");
-}
-
-function showDashToast(text, undo) {
-  const host = $("dash-toast");
-  if (!host) return;
-  host.innerHTML = `<span>${esc(text)}</span>` +
-    (undo ? `<button class="dash-toast-undo no-drag" type="button" id="dash-undo">Undo</button>` : "");
-  host.hidden = false;
-  requestAnimationFrame(() => host.classList.add("is-in"));
-  dashAnnounce(undo ? `${text}. Undo is available for six seconds.` : text);
-  if (dashToastTimer) clearTimeout(dashToastTimer);
-  dashToastTimer = setTimeout(hideDashToast, DASH_TOAST_MS);
-}
-
-function hideDashToast() {
-  const host = $("dash-toast");
-  if (dashToastTimer) { clearTimeout(dashToastTimer); dashToastTimer = null; }
-  if (!host || host.hidden) return;
-  host.classList.remove("is-in");
-  host.hidden = true;
-  host.innerHTML = "";
-}
-
-function undoDashLayout() {
-  if (!dashUndoLayout) return;
-  applyDashLayout(cloneDashLayout(dashUndoLayout));
-  dashUndoLayout = null;
-  persistDashLayout();
-  hideDashToast();
-  dashAnnounce("Layout change undone");
-}
-
-async function persistDashLayout() {
-  try {
-    await window.pywebview.api.set_dashboard_layout(dashLayout);
-  } catch (e) {
-    fail("dashboard", e);
-  }
-}
-
-function toggleCustomise() {
-  if (dashEditing) setDashEditing(false, true);
-  else setDashEditing(true);
-}
-
-function cancelCustomise() {
-  if (!dashEditing) return;
-  if (dashDrag) {
-    dashDragCleanup();
-    return;
-  }
-  setDashEditing(false, false);
-}
-
-function setBlockSpan(id, span) {
-  if (!dashEditing || id === "hero" || !dashMeta.spans.includes(span)) return;
-  const layout = cloneDashLayout(dashLayout);
-  const it = layout.find((x) => x.id === id);
-  if (!it || it.span === span) return;
-  it.span = span;
-  applyDashLayout(layout);
-}
-
-function removeDashBlock(id) {
-  if (!dashEditing || dashLayout.length <= 1) return;
-  if (dashKbdHeld === id) setKbdHeld(null);
-  dashRecentlyRemoved = id;
-  applyDashLayout(dashLayout.filter((it) => it.id !== id));
-  dashAnnounce(`${(dashMeta.labels || {})[id] || id} removed. `
-    + `Restore it from Add module.`);
-}
-
-function addDashBlock(id) {
-  if (!dashEditing || dashLayout.some((it) => it.id === id)) return;
-  if (dashRecentlyRemoved === id) dashRecentlyRemoved = null;
-  applyDashLayout(dashLayout.concat([{ id, span: dashMeta.cols }]));
-}
-
-/* Row band first, then column within it.
-
-   The previous test counted a block as "past" if the cursor was below its
-   vertical midpoint OR right of its horizontal one, with the second clause
-   guarded by `abs(cy - mid) < height / 2` - which is true for any cursor
-   inside the block at all, so the guard did nothing and the two clauses ORed
-   together. For two half-width modules sharing a row the resulting index was
-   not monotonic in cursor position: the placeholder flipped back and forth and
-   the drop landed a slot off. */
-function dropIndexFor(dragId, cx, cy) {
-  const m = (dashDrag && dashDrag.metrics) || dashGridMetrics();
-  if (!m) return 0;
-  const x = cx - m.paneLeft;
-  const y = cy - m.paneTop;
-  // The resting blocks are the layout without the one in hand - the index is
-  // an insertion point into exactly that list.
-  const rest = dashLayout.filter((it) => it.id !== dragId);
-  const rows = dashRowBoxes(rest, m);
-  let seen = 0;
-  for (let r = 0; r < rows.length; r++) {
-    const row = rows[r];
-    const below = y >= row.top + row.height;
-    if (below && r < rows.length - 1) {
-      seen += row.items.length;
-      continue;          // in the gap, or further down: try the next band
-    }
-    if (below) return rest.length;                       // past the last row
-    let n = 0;
-    for (const it of row.items) {
-      if (x > it.left + it.width / 2) n += 1;
-    }
-    return seen + n;
-  }
-  return rest.length;
-}
-
-function layoutWithDraggedAt(dragId, index) {
-  const layout = dashLayout.filter((it) => it.id !== dragId);
-  layout.splice(index, 0, { id: dragId, span: spanOf(dragId) });
-  return layout;
-}
-
-function dashDragCleanup() {
-  const ghost = $("dash-drag-ghost");
-  if (ghost) {
-    ghost.hidden = true;
-    ghost.innerHTML = "";
-    ghost.style.transform = "";
-  }
-  setDashDragging(false);
-  if (dashDrag && dashDrag.id) {
-    const el = dashBlockEl(dashDrag.id);
-    if (el) el.classList.remove("is-drag-src");
-  }
-  dashDrag = null;
-}
-
-function setDashDragging(on) {
-  const pane = $("pane-dashboard");
-  if (pane) pane.classList.toggle("is-dragging", on);
-}
-
-/* A stand-in, not a copy. The old ghost deep-cloned .dash-body-wrap - clip
-   thumbnails, log rows and all - on every grab. What the user is aiming is a
-   rectangle with a name on it, so that is what follows the cursor.
-   Size goes through custom properties rather than style.width: it is one write
-   at grab time either way, but it keeps the layout-property rule honest. */
-function paintDragGhost(ghost, id, rect, compact) {
-  ghost.innerHTML =
-    `<span class="dash-ghost-label">${esc((dashMeta.labels || {})[id] || id)}</span>`;
-  // A module dragged out of Add module is full width and as tall as its
-  // content, and a 984px slab hanging off the cursor tells you nothing you
-  // cannot already see: the dashed slot in the grid is showing you the real
-  // footprint. So the thing under the finger stays the size of the chip.
-  ghost.classList.toggle("is-compact", !!compact);
-  ghost.style.setProperty("--ghost-w", compact ? "" : `${rect.width}px`);
-  ghost.style.setProperty("--ghost-h", compact ? "" : `${rect.height}px`);
-}
-
-function startDashDrag(id, clientX, clientY, opts) {
-  if (!dashEditing) return;
-  const el = dashBlockEl(id);
-  const ghost = $("dash-drag-ghost");
-  if (!el || !ghost) return;
-  opts = opts || {};
-  dashDragCleanup();
-  const r = el.getBoundingClientRect();
-  dashDrag = {
-    id,
-    // A module picked up from the grid keeps the grip under the finger. One
-    // dragged out of Add module was never under the finger to begin with, so
-    // its compact stand-in rides centred on it instead.
-    offsetX: opts.centreGhost ? DASH_GHOST_COMPACT[0] / 2 : clientX - r.left,
-    offsetY: opts.centreGhost ? DASH_GHOST_COMPACT[1] / 2 : clientY - r.top,
-    index: dashLayout.findIndex((it) => it.id === id),
-    metrics: dashGridMetrics(),          // measured once, while nothing has moved
-  };
-  // The block keeps its box and stays in the grid - it is the placeholder.
-  // Removing it (display:none) put the aiming picture and the resulting one in
-  // two different layouts, and snapped everything below it with no animation.
-  el.classList.add("is-drag-src");
-  setDashDragging(true);
-  paintDragGhost(ghost, id, r, opts.centreGhost);
-  ghost.hidden = false;
-  moveDashDrag(clientX, clientY);
-}
-
-function moveDashDrag(clientX, clientY) {
-  if (!dashDrag) return;
-  const ghost = $("dash-drag-ghost");
-  if (ghost) {
-    ghost.style.transform =
-      `translate3d(${clientX - dashDrag.offsetX}px, ${clientY - dashDrag.offsetY}px, 0) rotate(var(--drag-rotate))`;
-  }
-  const idx = dropIndexFor(dashDrag.id, clientX, clientY);
-  if (idx === dashDrag.index) return;
-  dashDrag.index = idx;
-  // One layout, one truth: the placeholder is the real block moving, so the
-  // picture being aimed at and the one that lands are the same array.
-  applyDashLayout(layoutWithDraggedAt(dashDrag.id, idx));
-}
-
-function finishDashDrag() {
-  // dashLayout already holds the block at the drop index - the placeholder was
-  // never a separate thing to reconcile.
-  if (dashDrag) dashDragCleanup();
-}
-
-/* One gesture for both "move this module" and "place this new one".
- *
- * Nothing happens until the pointer has actually travelled, so a tap on an Add
- * module chip still just drops the module in at the end - the quick path - and
- * a drag places it where you let go. Same distinction a home screen makes
- * between tapping an app and dragging it out of the library. */
-const DASH_DRAG_SLOP = 4;
-
-function beginDashPointerDrag(e, id, opts) {
-  opts = opts || {};
-  const host = e.currentTarget === document ? e.target : e.currentTarget;
-  const startX = e.clientX;
-  const startY = e.clientY;
-  let started = false;
-  try { host.setPointerCapture(e.pointerId); } catch (_) { /* already gone */ }
-
-  const begin = () => {
-    if (opts.insert) {
-      const layout = cloneDashLayout(dashLayout);
-      layout.splice(dropIndexFor(id, startX, startY), 0,
-                    { id, span: dashMeta.cols });
-      if (dashRecentlyRemoved === id) dashRecentlyRemoved = null;
-      applyDashLayout(layout, { animate: false });
-    }
-    startDashDrag(id, startX, startY, { centreGhost: !!opts.insert });
-    started = !!dashDrag;
-  };
-
-  const move = (ev) => {
-    if (!started) {
-      if (Math.abs(ev.clientX - startX) < DASH_DRAG_SLOP &&
-          Math.abs(ev.clientY - startY) < DASH_DRAG_SLOP) return;
-      begin();
-      if (!started) return;
-    }
-    moveDashDrag(ev.clientX, ev.clientY);
-  };
-
-  const up = (ev) => {
-    host.removeEventListener("pointermove", move);
-    host.removeEventListener("pointerup", up);
-    host.removeEventListener("pointercancel", up);
-    try { host.releasePointerCapture(ev.pointerId); } catch (_) { /* fine */ }
-    if (started) {
-      finishDashDrag();
-      dashAnnounce(dashPositionText(id));
-    } else if (opts.insert) {
-      addDashBlock(id);
-    }
-  };
-
-  host.addEventListener("pointermove", move);
-  host.addEventListener("pointerup", up);
-  host.addEventListener("pointercancel", up);
-}
-
-function initDashboard(cfg) {
-  const dash = (cfg && cfg.dashboard) || DASH_FALLBACK;
-  dashMeta = dash;
-  dashLayout = cloneDashLayout(dash.layout || dash.default_grid || []);
-  applyDashLayout(dashLayout, { animate: false });
-}
-
-function moveKbdHeld(delta) {
-  if (!dashKbdHeld) return;
-  const ids = dashLayout.map((it) => it.id);
-  const i = ids.indexOf(dashKbdHeld);
-  if (i < 0) return;
-  const j = Math.max(0, Math.min(ids.length - 1, i + delta));
-  if (j === i) return;
-  const layout = cloneDashLayout(dashLayout);
-  const [item] = layout.splice(i, 1);
-  layout.splice(j, 0, item);
-  applyDashLayout(layout);
-  dashAnnounce(dashPositionText(dashKbdHeld));
-}
-
-/* Shift + arrow steps through dashMeta.spans rather than needing the mouse to
-   reach a 30px segment. */
-function stepKbdSpan(delta) {
-  if (!dashKbdHeld || dashKbdHeld === "hero") {
-    if (dashKbdHeld === "hero") dashAnnounce(HERO_SPAN_LOCK);
-    return;
-  }
-  const spans = dashMeta.spans || [];
-  const i = spans.indexOf(spanOf(dashKbdHeld));
-  const j = Math.max(0, Math.min(spans.length - 1, (i < 0 ? 0 : i) + delta));
-  if (j === i) return;
-  setBlockSpan(dashKbdHeld, spans[j]);
-  dashAnnounce(dashPositionText(dashKbdHeld));
-}
-
-function setKbdHeld(id) {
-  const prev = dashKbdHeld;
-  if (prev) {
-    const el = dashBlockEl(prev);
-    if (el) el.classList.remove("is-kbd-held");
-  }
-  dashKbdHeld = id;
-  if (id) {
-    const el = dashBlockEl(id);
-    if (el) el.classList.add("is-kbd-held");
-    dashAnnounce(`Picked up ${dashPositionText(id)}`);
-  } else if (prev) {
-    dashAnnounce(`Dropped ${dashPositionText(prev)}`);
-  }
-  setDashDragging(!!id);
-}
-
-function wireDashCustomise() {
-  buildGridOverlay();
-
-  // In customise mode the whole module is the handle, the way an icon is on a
-  // home screen in jiggle mode - not a 26px strip you have to find first. The
-  // strip stays as the affordance and as the keyboard target, and its grip is
-  // a real <button> so it has a role and a name without inventing one. The
-  // span and close controls are siblings of that button, not children: a
-  // button inside a button is not a thing.
-  document.addEventListener("pointerdown", (e) => {
-    if (!dashEditing || e.button !== 0) return;
-
-    const chip = e.target.closest(".dash-add-chip");
-    if (chip) {
-      e.preventDefault();
-      beginDashPointerDrag(e, chip.dataset.add, { insert: true });
-      return;
-    }
-    if (e.target.closest(".dash-span, .dash-strip-close")) return;
-    const block = e.target.closest(".dash-block");
-    if (!block || block.hidden) return;
-    e.preventDefault();
-    const grip = e.target.closest(".dash-strip-grip");
-    if (grip) grip.focus();          // preventDefault would have skipped it
-    beginDashPointerDrag(e, block.dataset.block);
-  });
-
-  document.addEventListener("click", (e) => {
-    if (e.target.closest("#dash-undo")) {
-      undoDashLayout();
-      return;
-    }
-    if (!dashEditing) return;
-    if (e.target.closest("#btn-reset-layout")) {
-      resetDashLayout();
-      return;
-    }
-    const spanBtn = e.target.closest(".dash-span");
-    if (spanBtn) {
-      if (spanBtn.disabled) return;
-      const block = spanBtn.closest(".dash-block");
-      if (block) setBlockSpan(block.dataset.block, parseInt(spanBtn.dataset.span, 10));
-      return;
-    }
-    const close = e.target.closest(".dash-strip-close");
-    if (close) {
-      const block = close.closest(".dash-block");
-      if (block) removeDashBlock(block.dataset.block);
-      return;
-    }
-    // Keyboard activation of a chip arrives here as a click with no pointer
-    // sequence behind it. The pointer path handles taps itself, and
-    // addDashBlock refuses a module that is already placed, so the overlap is
-    // a no-op rather than a double insert.
-    const add = e.target.closest("[data-add]");
-    if (add) addDashBlock(add.dataset.add);
-  });
-}
 
 const PROFILE_ENCODERS = {
   "obs_x264": "x264 (CPU)",
@@ -770,234 +58,12 @@ const PROFILE_ENCODERS = {
 const PROFILE_FPS = [24, 30, 48, 60, 120, 144];
 const PROFILE_INHERIT = "Inherit default";
 
-/* --- seeded RNG -------------------------------------------------------- */
-function mulberry32(a) {
-  return function () {
-    a |= 0; a = (a + 0x6D2B79F5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-let rnd = mulberry32(1);
-const rand = (lo, hi) => lo + rnd() * (hi - lo);
-
-/* --- backdrop ---------------------------------------------------------- */
-
-const HUE = { accent: "var(--accent-rgb)", deep: "99 84 214", ember: "var(--ember-rgb)" };
+/* --- helpers ----------------------------------------------------------- */
 
 function cssNum(name, fallback) {
   const v = parseFloat(getComputedStyle(document.documentElement).getPropertyValue(name));
   return Number.isFinite(v) ? v : fallback;
 }
-
-function cssRgb(kind) {
-  if (kind === "deep") return "99, 84, 214";
-  const raw = getComputedStyle(document.documentElement)
-    .getPropertyValue(`--${kind}-rgb`).trim();
-  return raw.replace(/\s+/g, ", ");
-}
-
-function bakeAurora(aurora, wisps, W, H, bg) {
-  /* Ten live filter:blur() layers measured ~42% integrated GPU. Bake once to a
-   * bitmap and drift that single sheet instead — same per-launch seed, one
-   * composited layer, transform-only motion after rasterise. */
-  aurora.innerHTML = "";
-  wisps.innerHTML = "";
-  const canvas = document.createElement("canvas");
-  canvas.width = W;
-  canvas.height = H;
-  const ctx = canvas.getContext("2d");
-  const fade = cssNum("--blob-fade-at", 68) / 100;
-  const kinds = ["accent", "deep", "ember"];
-
-  const paintEllipse = (kind, w, h, left, top, blurPx, alphaPrefix) => {
-    const a = cssNum(`--${alphaPrefix}-${kind}`, 0.2);
-    const cx = left + w / 2;
-    const cy = top + h / 2;
-    const r = Math.max(w, h) / 2;
-    ctx.save();
-    ctx.filter = `blur(${blurPx}px)`;
-    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
-    const rgb = cssRgb(kind);
-    g.addColorStop(0, `rgba(${rgb}, ${a})`);
-    g.addColorStop(fade, `rgba(${rgb}, 0)`);
-    g.addColorStop(1, `rgba(${rgb}, 0)`);
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.ellipse(cx, cy, w / 2, h / 2, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  };
-
-  for (let i = 0; i < bg.blobs_per_surface; i++) {
-    const kind = kinds[i % kinds.length];
-    paintEllipse(
-      kind,
-      W * rand(bg.blob_size_w[0], bg.blob_size_w[1]),
-      H * rand(bg.blob_size_h[0], bg.blob_size_h[1]),
-      rand(-0.15, 0.85) * W,
-      rand(-0.25, 0.6) * H,
-      rand(bg.blob_blur_px[0], bg.blob_blur_px[1]),
-      "blob-a",
-    );
-  }
-
-  for (let i = 0; i < bg.wisp_count; i++) {
-    const kind = kinds[i % kinds.length];
-    const w = W * rand(bg.wisp_size_w[0], bg.wisp_size_w[1]);
-    const h = H * rand(bg.wisp_size_h[0], bg.wisp_size_h[1]);
-    const left = rand(-0.2, 0.9) * W;
-    const top = rand(-0.1, 0.95) * H;
-    const blurPx = h * bg.wisp_blur_frac;
-    const angle = rand(bg.wisp_angle[0], bg.wisp_angle[1]) * Math.PI / 180;
-    ctx.save();
-    ctx.translate(left + w / 2, top + h / 2);
-    ctx.rotate(angle);
-    paintEllipse(kind, w, h, -w / 2, -h / 2, blurPx, "wisp-a");
-    ctx.restore();
-  }
-
-  const sheet = document.createElement("div");
-  sheet.className = "aurora-sheet";
-  sheet.style.backgroundImage = `url(${canvas.toDataURL("image/png")})`;
-  const travel = bg.motion.blob_travel_pct / 100;
-  sheet.style.setProperty("--dx", (rand(-travel, travel) * W).toFixed(1) + "px");
-  sheet.style.setProperty("--dy", (rand(-travel, travel) * H).toFixed(1) + "px");
-  sheet.style.setProperty("--cycle",
-    rand(bg.motion.blob_cycle_s[0], bg.motion.blob_cycle_s[1]).toFixed(0) + "s");
-  sheet.style.setProperty("--delay", (-rand(0, 40)).toFixed(0) + "s");
-  aurora.appendChild(sheet);
-}
-
-let backdropState = { bg: null, seed: 0, starMult: 1 };
-
-function bakeStarLayers(bg, W, H, mult) {
-  const STAR_RGB = "198, 190, 255";
-  const density = Math.max(8, Math.round((bg.star_density || 80) * mult));
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const mkLayer = (el, count, sizeRange, alphaRange, bright) => {
-    if (!el) return;
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(W * dpr));
-    canvas.height = Math.max(1, Math.round(H * 2 * dpr));
-    const ctx = canvas.getContext("2d");
-    ctx.scale(dpr, dpr);
-    const dot = (x, y, blur, alpha) => {
-      ctx.save();
-      ctx.fillStyle = `rgba(${STAR_RGB}, ${alpha})`;
-      ctx.shadowColor = ctx.fillStyle;
-      ctx.shadowBlur = blur;
-      ctx.fillRect(x, y, 1, 1);
-      ctx.restore();
-    };
-    for (let i = 0; i < count; i++) {
-      const x = rand(0, W);
-      const y = rand(0, H);
-      const s = rand(sizeRange[0], sizeRange[1]);
-      const isBright = bright && i % bg.star_bright_every === 0;
-      const a = isBright ? bg.star_bright_alpha : rand(alphaRange[0], alphaRange[1]);
-      const blur = s / 2;
-      dot(x, y, blur, a);
-      dot(x, y + H, blur, a);
-      if (isBright) {
-        const g = bg.star_glint_px;
-        const ga = bg.star_glint_alpha * a;
-        for (const [dx, dy] of [[g, 0], [-g, 0], [0, g], [0, -g]]) {
-          dot(x + dx, y + dy, 0, ga);
-          dot(x + dx, y + H + dy, 0, ga);
-        }
-      }
-    }
-    el.replaceChildren();
-    el.style.backgroundImage = `url(${canvas.toDataURL("image/png")})`;
-  };
-
-  mkLayer($("stars-near"), density,
-          bg.star_size_near, bg.star_alpha_near, true);
-  mkLayer($("stars-far"), Math.round(density * 0.75),
-          [0.6, bg.star_size_far_max], [0.14, bg.star_alpha_far_max], false);
-}
-
-function rebakeStars() {
-  const { bg, seed, starMult } = backdropState;
-  if (!bg) return;
-  rnd = mulberry32(seed ^ Math.round(starMult * 1000));
-  const core = document.querySelector(".core");
-  const W = core.clientWidth || 1268;
-  const H = core.clientHeight || 796;
-  bakeStarLayers(bg, W, H, starMult);
-  if (backdropHeld) holdBackdropGpu(true);
-}
-
-function buildBackdrop(bg, seed) {
-  /* Measurement switches - see the note in app.css. */
-  const q = new URLSearchParams(location.search);
-  if (q.get("nowind") === "1") document.documentElement.classList.add("nowind");
-  if (q.get("nosheet") === "1") document.documentElement.classList.add("nosheet");
-
-  rnd = mulberry32(seed);
-  const core = document.querySelector(".core");
-  const W = core.clientWidth || 1268;
-  const H = core.clientHeight || 796;
-
-  bakeAurora($("aurora"), $("wisps"), W, H, bg);
-  backdropState = { bg, seed, starMult: backdropState.starMult || 1 };
-  bakeStarLayers(bg, W, H, backdropState.starMult);
-  // A hidden boot must not keep the bitmaps it just decoded.
-  if (document.documentElement.classList.contains("asleep") || backdropHeld) {
-    holdBackdropGpu(true);
-  }
-}
-
-/* --- pointer spotlight ------------------------------------------------- */
-
-function ensureSpots() {
-  document.querySelectorAll(".card, .tile").forEach((el) => {
-    // Inside the frosted core, above the blur. A spot behind the core is
-    // part of what backdrop-filter samples, so moving it re-blurs the card
-    // on every pointer event and the transparent WebView flashes.
-    const host = el.querySelector(":scope > .card-core, :scope > .tile-core") || el;
-    if (!host.querySelector(":scope > .spot")) {
-      const s = document.createElement("div");
-      s.className = "spot";
-      host.prepend(s);
-    }
-  });
-}
-
-function wirePointer(_leanPx) {
-  let raf = 0, px = 0, py = 0, lit = null;
-
-  document.addEventListener("pointermove", (e) => {
-    if (document.documentElement.classList.contains("asleep")) return;
-    px = e.clientX; py = e.clientY;
-    const card = e.target.closest(".card, .tile");
-    if (card !== lit) {
-      if (lit) lit.classList.remove("lit");
-      if (card) card.classList.add("lit");
-      lit = card;
-    }
-    if (raf) return;
-    raf = requestAnimationFrame(() => {
-      raf = 0;
-      if (!lit) return;
-      const spot = lit.querySelector(".spot");
-      if (spot) {
-        const box = spot.offsetParent || lit;
-        const r = box.getBoundingClientRect();
-        spot.style.transform =
-          `translate3d(${(px - r.left).toFixed(1)}px, ${(py - r.top).toFixed(1)}px, 0)`;
-      }
-    });
-  });
-
-  document.addEventListener("pointerleave", () => {
-    if (lit) { lit.classList.remove("lit"); lit = null; }
-  });
-}
-
-/* --- helpers ----------------------------------------------------------- */
 
 const fmtHMS = (s) => {
   s = Math.max(0, Math.round(s));
@@ -1066,6 +132,14 @@ function listboxHtml({ id, className, ariaLabel, options, value, profile, settin
       <span class="listbox-value">${esc(selected ? selected.label : "")}</span>
       <span class="listbox-chevron" aria-hidden="true"></span>
     </button>
+  </div>`;
+}
+
+/* Three or four answers fit in one line, so they are all on show. It carries the
+   same data attributes and fires the same change event as the listbox. */
+function segHtml({ options, value, label, attrs }) {
+  return `<div class="seg no-drag" role="group" aria-label="${esc(label || "")}" data-value="${esc(value)}" ${attrs || ""}>
+    ${options.map((o) => `<button type="button" data-seg="${esc(o.value)}" aria-pressed="${o.value === value}">${esc(o.label)}</button>`).join("")}
   </div>`;
 }
 
@@ -1190,18 +264,18 @@ function paletteHotkeyMatch(e) {
 
 /* --- pane switching ---------------------------------------------------- */
 
-function showPane(name) {
+function showPane(name, classic = false) {
   if (!PANE_META[name]) return;
+  classicPage = classic;
   closeListboxPanel(false);
-  // Leaving the dashboard leaves customise mode. Rebuilding #pane-actions was
-  // not enough on its own: .is-editing stayed on the dashboard, the handle
-  // strips stayed up and the draft stayed uncommitted while the user was three
-  // panes away.
-  if (dashEditing && name !== "dashboard") setDashEditing(false, true);
   currentPane = name;
-  document.querySelectorAll(".rail-item").forEach((b) => {
-    b.classList.toggle("is-active", b.dataset.pane === name);
+  const lit = PANE_META[name].tab || name;
+  document.querySelectorAll(".page-btn").forEach((b) => {
+    const on = b.dataset.pane === lit;
+    b.classList.toggle("is-active", on);
+    if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
   });
+  document.documentElement.dataset.page = name;
   document.querySelectorAll(".pane-body").forEach((el) => {
     const on = el.dataset.pane === name;
     el.classList.toggle("is-active", on);
@@ -1209,72 +283,41 @@ function showPane(name) {
   });
   const meta = PANE_META[name];
   $("pane-title").textContent = meta.title;
-  let eyebrow = meta.eyebrow;
-  if (name === "games" && lastSnapshot && lastSnapshot.games) {
-    const n = lastSnapshot.games.pending.length;
-    eyebrow = n ? `${n} awaiting your call` : meta.eyebrow;
-    if (profileState.name) {
-      eyebrow = `${profileState.name} · encoder profile`;
-    }
-  }
-  if (name === "settings" && lastSnapshot && lastSnapshot.settings.saved_at) {
-    // Saved stamp lives in the actions strip for settings.
-  }
-  $("pane-eyebrow").textContent = eyebrow;
-
   const actions = $("pane-actions");
   actions.innerHTML = "";
-  if (name === "dashboard") {
-    actions.innerHTML =
-      (dashEditing
-        ? `<button class="pill ghost no-drag" id="btn-reset-layout" type="button">Reset layout</button>`
-        : "") +
-      `<button class="pill ghost no-drag" id="btn-customise" type="button">${dashEditing ? "Done" : "Customise"}</button>`;
-    const cbtn = $("btn-customise");
-    if (cbtn) cbtn.classList.toggle("is-active", dashEditing);
-  } else if (name === "clips") {
-    const cp = (lastSnapshot && lastSnapshot.clips_panel) || {};
-    const sum = cp.summary || {};
-    if (sum.count) {
-      $("pane-eyebrow").textContent =
-        `${sum.count} clip${sum.count === 1 ? "" : "s"} · ${sum.total_label}`;
-    }
+  if (name === "clips") {
     actions.innerHTML = `
-      <input class="clip-search no-drag" id="clip-search" type="search"
-             placeholder="Search clips" value="${esc(clipState.query)}" autocomplete="off">
+      <input class="search-input no-drag" id="clip-search" type="search" aria-label="Search clips"
+             placeholder="Search" value="${esc(clipState.query)}" autocomplete="off">
+      ${listboxHtml({
+        id: "clip-game",
+        className: "plain-select",
+        ariaLabel: "Show clips from",
+        options: clipGameOptions((lastSnapshot && lastSnapshot.clips_panel) || {}),
+        value: clipState.game,
+      })}
       ${listboxHtml({
         id: "clip-sort",
-        className: "clip-sort",
+        className: "plain-select",
         ariaLabel: "Sort clips",
-        options: [
-          { value: "Newest", label: "Newest" },
-          { value: "Oldest", label: "Oldest" },
-          { value: "Largest", label: "Largest" },
-        ],
+        options: ["Newest", "Oldest", "Largest"].map((v) => ({ value: v, label: v })),
         value: clipState.sort,
       })}
-      <button class="pill ghost no-drag" id="btn-refresh-clips" type="button">Refresh</button>`;
-    bindListboxValue($("clip-sort"));
-  } else if (name === "settings") {
-    const saved = (lastSnapshot && lastSnapshot.settings.saved_at) || "";
-    if (saved) {
-      const stamp = document.createElement("span");
-      stamp.className = "settings-saved";
-      stamp.innerHTML = `<i></i>Saved ${esc(saved)}`;
-      actions.appendChild(stamp);
-    }
-  }
-  for (const [id, label] of meta.actions === "clips" ? [] : (meta.actions || [])) {
-    const b = document.createElement("button");
-    b.className = "pill ghost no-drag";
-    b.id = id;
-    if (id === "btn-refresh") {
-      b.innerHTML = `${esc(label)}<i class="trail">&#8635;</i>`;
-      b.className = "pill no-drag";
-    } else {
+      <button class="row-act no-drag" id="btn-refresh-clips" type="button" title="Look for new clips" aria-label="Look for new clips">&#xE72C;</button>`;
+    actions.querySelectorAll(".listbox").forEach(bindListboxValue);
+  } else if (name === "games") {
+    actions.innerHTML = `
+      <input class="search-input no-drag" id="game-search" type="search" aria-label="Search games"
+             placeholder="Search" value="${esc(gamesState.query)}" autocomplete="off">
+      <button class="row-act no-drag" id="btn-rescan" type="button" title="Look for new Steam games" aria-label="Look for new Steam games">&#xE72C;</button>`;
+  } else {
+    for (const [id, label] of meta.actions) {
+      const b = document.createElement("button");
+      b.className = "text-btn no-drag";
+      b.id = id;
       b.textContent = label;
+      actions.appendChild(b);
     }
-    actions.appendChild(b);
   }
 
   // load() skips panes that are off screen. Paint this one from the latest
@@ -1291,114 +334,18 @@ function showPane(name) {
     //
     // `pane-in` animates transform, and an element with an animation that
     // *can* apply a transform is a containing block for position:fixed
-    // descendants - for as long as the animation is attached, not just while
-    // it runs. Leaving .switching on the active pane forever therefore turned
-    // every fixed child of a pane into an absolute one: the customise-mode
-    // drag ghost resolved against the pane's padding box and sat a pane
-    // origin away from the cursor, which is most of why dragging a module
-    // felt wrong. Nothing in a screenshot of a resting pane can show this.
+    // descendants for as long as the animation is attached, not just while it
+    // runs. Anything fixed inside a page would then be placed from the page.
     const done = () => body.classList.remove("switching");
     body.addEventListener("animationend", done, { once: true });
     // prefers-reduced-motion cancels the animation, so animationend never
     // fires and the class would stick.
     setTimeout(done, cssNum("--pane-change-ms", 260) + 60);
   }
-  ensureSpots();
-  paintAddModuleTile();
+  paneShown();
 }
 
 /* --- renderers --------------------------------------------------------- */
-
-function renderHero(d) {
-  const h = d.hero;
-  const card = $("hero");
-  card.classList.remove("is-ember", "is-accent", "is-recording", "is-paused");
-  if (h.state === "disconnected" && !h.connecting) card.classList.add("is-ember");
-  else if (h.state === "recording" || h.state === "paused") card.classList.add("is-accent");
-  if (h.state === "recording") card.classList.add("is-recording");
-  if (h.state === "paused") card.classList.add("is-paused");
-
-  $("hero-eyebrow").textContent = h.eyebrow;
-  $("hero-sub").textContent = h.connecting
-    ? "Looking for OBS"
-    : (h.state === "disconnected" ? "Can't reach OBS" : "");
-  $("hero-title").textContent = h.title;
-  $("hero-source").textContent = h.source || "";
-  $("hero-hint").textContent = h.hint || "";
-  $("hero-hint").classList.toggle("is-hidden", !h.hint);
-
-  const ro = $("hero-readouts");
-  ro.classList.toggle("is-hidden", !h.show_readouts);
-  if (h.show_readouts) {
-    $("hero-elapsed").textContent = h.elapsed || "";
-    $("hero-size").textContent = h.size || "";
-    $("hero-bitrate").textContent = h.bitrate || "";
-  }
-
-  $("preview-info").textContent =
-    h.scene || (h.state === "disconnected" ? "No scene — OBS offline" : "Scene capture idle");
-  $("preview-video").textContent = h.video || "";
-  $("preview-chip").textContent = h.scene ? h.scene : "OBS scene";
-
-  const actions = $("hero-actions");
-  const labels = h.actions_enabled || [];
-  actions.innerHTML = labels.map((label, i) => {
-    const primary = i === 0;
-    const cls = primary ? "pill no-drag" : "pill ghost no-drag";
-    return `<button class="${cls}" data-hero-action="${esc(label)}">${esc(label)}</button>`;
-  }).join("");
-}
-
-/* OBS still in the 16:9 tile. Cover-fit so the captured game fills the
-   preview (no letterbox). Seq 0 / missing URI = honest placeholder, never a
-   generated frame. Fetched only when seq changes so snapshot stays small. */
-let lastPreviewSeq = 0;
-async function applyPreviewStill(h) {
-  const tile = $("hero-preview");
-  if (!tile) return;
-  const seq = (h && h.preview_seq) || 0;
-  if (!seq) {
-    lastPreviewSeq = 0;
-    const img = $("preview-still");
-    if (img) img.remove();
-    tile.classList.remove("has-still");
-    return;
-  }
-  if (seq === lastPreviewSeq && $("preview-still")) return;
-  let uri = "";
-  try {
-    const got = await window.pywebview.api.preview_still();
-    uri = (got && typeof got.uri === "string") ? got.uri : "";
-  } catch (_) {
-    return;
-  }
-  if (uri.indexOf("data:image/") !== 0) return;
-  const current = (lastSnapshot && lastSnapshot.hero && lastSnapshot.hero.preview_seq) || 0;
-  if (current !== seq) return;
-  lastPreviewSeq = seq;
-  let img = $("preview-still");
-  if (!img) {
-    img = document.createElement("img");
-    img.id = "preview-still";
-    img.className = "preview-still";
-    img.alt = "";
-    img.setAttribute("aria-hidden", "true");
-    tile.insertBefore(img, tile.firstChild);
-  }
-  if (img.getAttribute("src") !== uri) img.setAttribute("src", uri);
-  tile.classList.add("has-still");
-}
-
-/* Customise mode is a modal editing state, and the 5s poll was rewriting the
-   innerHTML of #tiles and #activity underneath it. Two consequences, both of
-   which read as "it randomly updates": the Activity block changes height when
-   a log line arrives, so the whole grid re-packs while you are aiming at it;
-   and the block heights cached at grab time stop being true, so the
-   placeholder lands somewhere the drag maths no longer agrees with.
-   The dashboard freezes while you are arranging it and catches up on exit. */
-function dashContentFrozen() {
-  return dashEditing && currentPane === "dashboard";
-}
 
 /* Write innerHTML only when the markup differs from what this helper last
    wrote. Polls every second while recording and most of them carry identical
@@ -1411,24 +358,14 @@ function setHtmlIfChanged(el, html) {
   el.innerHTML = html;
 }
 
-function renderTiles(d) {
-  if (dashContentFrozen()) return;
-  setHtmlIfChanged($("tiles"), d.tiles.map((t) => `
-    <div class="tile"><div class="tile-core">
-      <span class="k">${esc(t.k)}</span>
-      <span class="v">${esc(t.v)}</span><span class="u">${esc(t.u || "")}</span>
-      ${t.sub ? `<span class="sub">${esc(t.sub)}</span>` : ""}
-    </div></div>`).join(""));
-}
-
 function renderActivity(d) {
-  if (dashContentFrozen()) return;
   const a = d.activity;
   const filt = a.filter || "All";
-  $("btn-log-filter").textContent = filt === "All" ? "All tags" : filt;
+  const tagBtn = $("btn-log-filter");
+  if (tagBtn) tagBtn.textContent = filt === "All" ? "All tags" : filt;
   const rows = a.rows.filter((r) => filt === "All" || r.tag === filt);
   if (!rows.length) {
-    setHtmlIfChanged($("activity"), `<div class="empty" style="min-height:80px">No activity yet</div>`);
+    setHtmlIfChanged($("activity"), `<div class="empty">No activity yet</div>`);
     return;
   }
   setHtmlIfChanged($("activity"), rows.map((r) => `
@@ -1439,67 +376,51 @@ function renderActivity(d) {
     </div>`).join(""));
 }
 
-/* The ribbon used to be one flat bar with everything - which game, how long,
-   when - hidden inside a native `title`. Three things make it readable without
-   inventing a second hue: gridlines so a position is a time, a "now" marker so
-   the empty stretch reads as "not yet" rather than "nothing", and a legend
-   that says what was recorded and for how long. Hovering a span writes its
-   detail into the header, in one fixed place. */
-function ribbonSummary(r) {
-  const n = r.spans.length;
-  if (!n) return "no spans today";
-  return `${n} span${n > 1 ? "s" : ""} · ${fmtHMS(r.total_s)} recorded`;
+/* Today on one line, drawn from the clips themselves: each ran for its length and
+   ended when its file was last written. (The session log also holds sessions
+   that never closed, so its total could pass the hours in the day.) At rest the
+   line says how much was recorded; point at a stretch and it says which game
+   and when. */
+function todaySpans(d) {
+  const day = 864e5, start = new Date().setHours(0, 0, 0, 0), now = Date.now(), spans = [];
+  const add = (game, from, to, live) => {
+    const a = Math.max(from, start), b = Math.min(to, now);
+    if (b > a) spans.push({ game, a, b, live, left: (a - start) / day, width: (b - a) / day });
+  };
+  const live = d.hero.state === "recording" || d.hero.state === "paused";
+  const clips = (fullClipsPanel && fullClipsPanel.clips) || [];
+  for (const c of clips) if (c.length) add(c.game, c.mtime * 1000 - elapsedSeconds(c.length) * 1000, c.mtime * 1000);
+  if (live) add(isUnfinished(clips[0], d) ? clips[0].game : d.hero.title, now - elapsedSeconds(d.hero.elapsed) * 1000, now, true);
+  return spans;
+}
+
+/* The newest file has no length until OBS closes it. */
+const isUnfinished = (c, d) => !!c && !c.length && ["recording", "paused"].includes(d.hero.state);
+
+const clockLabel = (t) => new Date(t).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+
+/* 61260 -> "17h 1m". Under a minute is not worth a number. */
+function spokenTime(seconds) {
+  const m = Math.floor((seconds || 0) / 60), h = Math.floor(m / 60);
+  if (!m) return "Under a minute";
+  return h ? `${h}h ${m % 60}m` : `${m}m`;
 }
 
 function renderRibbon(d) {
-  const track = $("ribbon");
-  if (!track) return;
-  const r = d.ribbon;
-  const spans = r.spans;
-  $("ribbon-meta").textContent = ribbonSummary(r);
-
-  const marks = (r.hour_marks || [])
-    .map((p) => `<span class="ribbon-mark" style="left:${(p * 100).toFixed(4)}%"></span>`)
-    .join("");
-  const now = r.now_pct === undefined ? ""
-    : `<span class="ribbon-now" style="left:${(r.now_pct * 100).toFixed(4)}%"></span>`;
-
-  if (!spans.length) {
-    track.innerHTML = marks + now +
-      `<span class="ribbon-empty">nothing recorded today</span>`;
-  } else {
-    track.innerHTML = marks + spans.map((s, i) => {
-      const w = Math.max(0.4, s.width_pct * 100);
-      const game = s.game || "unknown";
-      // Only label a span with room for it; anything narrower would clip to
-      // an ellipsis and say less than the legend already does.
-      const label = w > 12 ? `<span class="blk-label">${esc(game)}</span>` : "";
-      return `<div class="blk ${s.live ? "live" : ""}" data-span="${i}"
-           style="left:${(s.start_pct * 100).toFixed(2)}%;width:${w.toFixed(2)}%"
-           >${label}</div>`;
-    }).join("") + now;
-  }
-  $("ribbon-axis").innerHTML = r.axis.map((a) => `<span>${esc(a)}</span>`).join("");
-
-  const legend = $("ribbon-legend");
-  if (legend) {
-    legend.innerHTML = (r.by_game || []).map((g) => `
-      <span class="ribbon-legend-row">
-        <i></i>${esc(g.game)}
-        <b>${esc(fmtHMS(g.seconds))}</b>
-        ${g.count > 1 ? `<em>${g.count} spans</em>` : ""}
-      </span>`).join("");
-    legend.hidden = !(r.by_game || []).length;
-  }
-
-  track.onpointerleave = () => { $("ribbon-meta").textContent = ribbonSummary(r); };
+  const track = $("ribbon"), line = $("ribbon-meta");
+  if (currentPane !== "clips") return;
+  const spans = todaySpans(d), total = spans.reduce((t, s) => t + (s.b - s.a) / 1000, 0);
+  const rest = spans.length ? `<b>${esc(spokenTime(total))}</b> recorded today` : "Nothing recorded today";
+  const pct = (v) => (v * 100).toFixed(2);
+  setHtmlIfChanged(track, spans.map((s, i) => `<div class="blk ${s.live ? "live" : ""}" data-span="${i}"
+      style="left:${pct(s.left)}%;width:${pct(s.width)}%"></div>`).join("")
+    + `<span class="ribbon-now" style="left:${pct((d.ribbon || {}).now_pct || 0)}%"></span>`);
+  setHtmlIfChanged($("ribbon-axis"), ((d.ribbon || {}).axis || []).map((a) => `<span>${esc(a)}</span>`).join(""));
+  if (!track.matches(":hover")) line.innerHTML = rest;
+  track.onpointerleave = () => { line.innerHTML = rest; };
   track.onpointerover = (e) => {
-    const blk = e.target.closest(".blk");
-    if (!blk) return;
-    const s = spans[parseInt(blk.dataset.span, 10)];
-    if (!s) return;
-    $("ribbon-meta").textContent =
-      `${s.game || "unknown"} · ${s.start_label}–${s.end_label} · ${fmtHMS(s.duration_s)}`;
+    const blk = e.target.closest(".blk"), s = blk && spans[Number(blk.dataset.span)];
+    if (s) line.innerHTML = `<b>${esc(s.game || "Unknown game")}</b> ${clockLabel(s.a)} to ${s.live ? "now" : clockLabel(s.b)}, ${esc(spokenTime((s.b - s.a) / 1000))}`;
   };
 }
 
@@ -1527,21 +448,20 @@ function filterClips(clips) {
   return rows;
 }
 
-function renderClipGames(cp) {
-  const host = $("clip-games");
-  if (!host) return;
-  const games = cp.games || [];
-  host.innerHTML = games.map((g) => {
-    const key = g.key || "";
-    const active = clipState.game === key;
-    return `<button class="clip-game no-drag ${active ? "is-active" : ""}" type="button"
-                    data-game="${esc(key)}">
-      <span class="nm">${esc(g.name)}</span>
-      <span class="ct">${g.count}</span>
-    </button>`;
-  }).join("");
+function clipGameOptions(cp) {
+  const games = cp.games && cp.games.length ? cp.games : [{ key: "", name: "All clips" }];
+  return games.map((g) => ({ value: g.key || "", label: g.key ? `${g.name} (${g.count})` : "All games" }));
 }
 
+function renderClipGames(cp) {
+  const host = $("clip-game");
+  if (!host || listboxState.host === host) return;
+  const options = clipGameOptions(cp);
+  // The last clip of a game can go while it is the filter.
+  if (!options.some((o) => o.value === clipState.game)) clipState.game = "";
+  host.dataset.listboxOptions = JSON.stringify(options);
+  listboxSetValue(host, clipState.game, true);
+}
 
 /* ---- On-demand NAS clips (interaction states) -------------------------
    States a screenshot cannot show: remote → downloading (bytes) → cached,
@@ -1587,12 +507,9 @@ function clipUiState(c) {
 function clipBadge(state) {
   switch (state) {
     case "local": return null;
-    case "cached":
-      return { cls: "clip-badge clip-badge-cached", label: "Cached",
-        title: "Temporary local cache — safe to evict" };
     case "remote":
       return { cls: "clip-badge clip-badge-remote", label: "NAS",
-        title: "On NAS — Play downloads a temporary copy" };
+        title: "On the NAS. Play downloads a temporary copy." };
     case "downloading":
       return { cls: "clip-badge clip-badge-downloading", label: "Fetching",
         title: "Downloading into local cache" };
@@ -1646,11 +563,9 @@ function clipStatusLine(c, state) {
     return bytes ? `${verb} ${formatClipBytes(bytes)}…` : (state === "paused" ? "Paused" : "Starting download…");
   }
   if (state === "error" && live && live.error) return live.error;
-  if (state === "offline") return "On NAS · unreachable right now";
-  if (state === "missing") return "Indexed · file not found on NAS";
-  if (state === "remote") return `${c.rel} · Play to fetch`;
-  if (state === "cached") return `${c.rel} · cached locally`;
-  return c.rel || "";
+  if (state === "offline") return "On the NAS, which is offline";
+  if (state === "missing") return "Missing from the NAS";
+  return c.facts || "";
 }
 
 function clipProgressPct(rel) {
@@ -1663,6 +578,7 @@ function clipProgressPct(rel) {
 }
 
 function updateClipRowProgress(rel) {
+  if (window.Look) Look.fetching(clipFetchUi[rel]);
   const row = document.querySelector(`.clip-row[data-rel="${CSS.escape(rel)}"]`);
   if (!row) return;
   const live = clipFetchUi[rel] || {};
@@ -1677,7 +593,7 @@ function updateClipRowProgress(rel) {
   const meter = row.querySelector(".clip-fetch-meter > i");
   const wrap = row.querySelector(".clip-fetch-meter");
   if (sub) {
-    const stub = { rel, location: row.dataset.location, availability: row.dataset.availability };
+    const stub = { rel, facts: row.dataset.facts };
     sub.textContent = clipStatusLine(stub, ui);
   }
   if (play) {
@@ -1817,29 +733,9 @@ async function cancelClipFetch(rel) {
       clearInterval(clipFetchTimers[rel]);
       delete clipFetchTimers[rel];
     }
-    const row = document.querySelector(`.clip-row[data-rel="${CSS.escape(rel)}"]`);
-    if (row) {
-      row.classList.remove("is-fetching", "is-paused");
-      const wrap = row.querySelector(".clip-fetch-meter");
-      if (wrap) wrap.classList.remove("is-on", "is-paused");
-      const cancel = row.querySelector("[data-cancel-fetch]");
-      if (cancel) { cancel.hidden = true; cancel.disabled = true; }
-      const play = row.querySelector("[data-open]");
-      if (play) {
-        play.classList.remove("is-fetching", "is-paused");
-        play.textContent = clipPlayGlyph(row.dataset.location === "remote" ? "remote" : "local");
-        play.title = clipPlayTitle(row.dataset.location === "remote" ? "remote" : "local");
-      }
-      const badge = row.querySelector(".clip-badge");
-      if (badge && row.dataset.location === "remote") {
-        badge.className = "clip-badge clip-badge-remote";
-        badge.textContent = "NAS";
-      }
-      const sub = row.querySelector(".sub");
-      if (sub && row.dataset.location === "remote") {
-        sub.textContent = `${rel} · Play to fetch`;
-      }
-    }
+    // Progress was drawn straight onto the card, so draw the wall afresh.
+    $("rows")._cards = "";
+    if (lastSnapshot) renderClips(lastSnapshot);
   } catch (err) {
     alert(String(err && err.message || err || "Couldn't cancel"));
   }
@@ -1954,41 +850,14 @@ function renderClips(d) {
   const light = d.clips_panel || {};
   let cp = light;
   if (light.rows === "deferred") {
-    if (!clipsRowsPending && !sameClipsRevision(light, fullClipsPanel)) {
-      clipsRowsPending = true;
-      window.pywebview.api.clips_rows().then(panel => {
-        fullClipsPanel = panel;
-        if (lastSnapshot && currentPane === "clips") renderClips(lastSnapshot);
-      }).catch(e => fail("clips", e)).finally(() => { clipsRowsPending = false; });
+    if (!sameClipsRevision(light, fullClipsPanel)) {
+      loadClipRows(() => { if (lastSnapshot && currentPane === "clips") { renderClips(lastSnapshot); renderRibbon(lastSnapshot); } });
     }
     cp = { ...light, clips: fullClipsPanel ? fullClipsPanel.clips : [] };
   }
   const rows = $("rows");
-  const foot = $("clips-foot");
   if (!rows) return;
-
   renderClipGames(cp);
-  if (foot) {
-    const bits = [cp.min_clip_note || ""];
-    if (cp.delete_policy) bits.push(cp.delete_policy);
-    foot.textContent = bits.filter(Boolean).join(" · ");
-  }
-
-  if (currentPane === "clips") {
-    const sum = cp.summary || {};
-    if (sum.count) {
-      const parts = [`${sum.count} clip${sum.count === 1 ? "" : "s"}`];
-      if (sum.total_label) parts.push(sum.total_label);
-      if (sum.remote) parts.push(`${sum.remote} on NAS`);
-      if (sum.cached) parts.push(`${sum.cached} cached`);
-      if (cp.indexing) parts.push("updating index…");
-      $("pane-eyebrow").textContent = parts.join(" · ");
-    } else if (cp.indexing) {
-      $("pane-eyebrow").textContent = cp.nas_configured ? "Updating NAS index…" : "Updating…";
-    } else if (cp.empty_title) {
-      $("pane-eyebrow").textContent = "Clips";
-    }
-  }
 
   if (cp.scanning && !(cp.clips && cp.clips.length)) {
     rows.innerHTML = `<div class="empty clips-empty clips-empty-rich">
@@ -2034,67 +903,67 @@ function renderClips(d) {
     return;
   }
 
-  rows.innerHTML = filtered.map((c) => {
+  // Grouped by day while they are in date order; "Largest" is one long run.
+  let day = "";
+  const cards = filtered.map((c) => {
     const id = esc(c.rel || c.path);
     const state = clipUiState(c);
+    const busy = state === "downloading" || state === "paused";
+    const when = new Date(c.mtime * 1000);
+    const label = clipState.sort === "Largest" ? "" : dayLabel(when);
+    const head = label && label !== day ? `<h2 class="wall-day">${esc(label)}</h2>` : "";
+    day = label;
+    const clock = clockLabel(when);
+    const facts = isUnfinished(c, d) && c === all[0] ? "Recording now" : [label ? clock : shortDate(when), c.length ? spokenLength(c.length) : "", c.size_label].filter(Boolean).join("  ");
     const badge = clipBadge(state);
-    const badgeHtml = badge
-      ? `<span class="${badge.cls}" title="${esc(badge.title)}">${esc(badge.label)}</span>`
-      : "";
-    const playGlyph = clipPlayGlyph(state);
-    const playTitle = clipPlayTitle(state);
-    const status = clipStatusLine(c, state);
-    const pct = clipProgressPct(c.rel || "");
-    const fetching = state === "downloading" ? " is-fetching" : "";
-    const paused = state === "paused" ? " is-paused" : "";
-    const offline = state === "offline" ? " is-offline" : "";
-    const err = state === "error" || state === "missing" ? " is-error" : "";
-    const showCancel = state === "downloading" || state === "paused";
-    return `
-    <div class="clip-row${fetching}${paused}${offline}${err}" data-rel="${id}" data-path="${esc(c.path || "")}"
-         data-location="${esc(c.location || "local")}" data-availability="${esc(c.availability || "online")}"
-         data-ui="${esc(state)}" tabindex="0" role="button"
-         aria-label="Play ${esc(c.title)}">
-      <div class="clip-fetch-meter${showCancel ? " is-on" : ""}${state === "paused" ? " is-paused" : ""}" aria-hidden="true"><i style="transform:scaleX(${pct.toFixed(4)})"></i></div>
-      <div class="clip-main">
-        <div class="thumb">${c.thumb
-          ? `<img src="${c.thumb}" alt="">`
-          : `<span class="init">${esc(c.initials)}</span>`}</div>
-        <div class="clip-text">
-          <div class="name"><span class="name-text">${esc(c.title)}</span>${badgeHtml}</div>
-          <div class="sub">${esc(status)}</div>
+    const flags = [busy ? "is-fetching" : "", state === "paused" ? "is-paused" : "", state === "offline" ? "is-offline" : "",
+      state === "error" || state === "missing" ? "is-error" : ""].filter(Boolean).join(" ");
+    return `${head}
+    <article class="clip-row ${flags}" data-rel="${id}" data-path="${esc(c.path || "")}" data-facts="${esc(facts)}"
+         data-ui="${esc(state)}" tabindex="0" role="button" title="${id}"
+         aria-label="Play ${esc(c.game)}, ${esc(facts)}">
+      <div class="thumb">${c.thumb ? `<img src="${c.thumb}" alt="" decoding="async">` : `<span class="init">${esc(c.initials)}</span>`}
+        ${badge ? `<span class="${badge.cls}" title="${esc(badge.title)}">${esc(badge.label)}</span>` : ""}
+        <div class="acts">
+          <button class="row-act no-drag" type="button" data-open="${id}" title="${esc(clipPlayTitle(state))}">${clipPlayGlyph(state)}</button>
+          <button class="row-act no-drag" type="button" data-cancel-fetch="${id}" title="Cancel download" ${busy ? "" : "hidden disabled"}>${CLIP_GLYPH.cancel}</button>
+          <button class="row-act no-drag" type="button" data-reveal="${id}" title="Show in folder">&#xE838;</button>
+          <button class="row-act no-drag" type="button" data-delete="${id}" title="Delete">&#xE74D;</button>
         </div>
+        <div class="clip-fetch-meter${busy ? " is-on" : ""}" aria-hidden="true"><i style="transform:scaleX(${clipProgressPct(c.rel || "").toFixed(4)})"></i></div>
       </div>
-      <div class="len">${esc(c.length || "")}</div>
-      <div class="size">${esc(c.size_label)}</div>
-      <div class="rec">${esc(c.recorded)}</div>
-      <div class="acts">
-        <button class="row-act no-drag${state === "downloading" ? " is-fetching" : ""}${state === "paused" ? " is-paused" : ""}" type="button" data-open="${id}" title="${esc(playTitle)}">${playGlyph}</button>
-        <button class="row-act no-drag" type="button" data-cancel-fetch="${id}" title="Cancel download"
-                ${showCancel ? "" : "hidden disabled"}>${CLIP_GLYPH.cancel}</button>
-        <button class="row-act no-drag" type="button" data-reveal="${id}" title="Reveal in folder">&#xE838;</button>
-        <button class="row-act no-drag" type="button" data-delete="${id}" title="Delete">&#xE74D;</button>
-      </div>
-    </div>`;
-  }).join("");
-
+      <div class="name">${esc(c.game)}</div>
+      <div class="sub">${esc(clipStatusLine({ rel: c.rel, facts }, state))}</div>
+    </article>`;
+  });
   if (cp.capped && filtered.length >= (cp.cap || 400)) {
-    rows.insertAdjacentHTML("beforeend",
-      `<div class="clips-cap">Showing the newest ${cp.cap} clips. Narrow with search.</div>`);
+    cards.push(`<p class="wall-day quiet-text">These are the newest ${cp.cap}. Older ones are in the folder.</p>`);
   }
+  const html = cards.join("");
+  // The empty states above write here too, so compare with what is on screen.
+  if (rows._cards === html && rows.querySelector(".clip-row")) return;
+  rows._cards = html;
+  rows.innerHTML = html;
+}
+
+const shortDate = (when) => when.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+function dayLabel(when) {
+  const midnight = new Date().setHours(0, 0, 0, 0), days = Math.ceil((midnight - when) / 864e5);
+  if (days <= 0) return "Today";
+  if (days === 1) return "Yesterday";
+  return when.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" });
+}
+/* "4:21:30" -> "4h 21m", "0:04" -> "4s" */
+function spokenLength(text) {
+  const s = text.split(":").reduce((t, n) => t * 60 + (parseInt(n, 10) || 0), 0);
+  return s < 60 ? `${s}s` : spokenTime(s);
 }
 
 function renderForecast(d) {
   const f = d && d.forecast;
   if (!f) return;
-  $("fc-days").textContent = f.label || "—";
-  $("fc-rate").textContent = f.rate || "";
-  // scaleX, NOT width. The bar is laid out at width:100% and scaled down -
-  // animating width relayouts every frame, which the token lint rejects.
-  // Setting width here did nothing except leave the initial scaleX(0) in
-  // place, so the meter has been rendering as an empty track the whole time.
-  const used = Math.max(0, Math.min(1, f.used_pct || 0));
-  $("fc-meter").style.transform = "scaleX(" + used.toFixed(4) + ")";
+  $("fc-days").textContent = f.label || "";
+  $("fc-rate").textContent = (f.rate || "").split(" · ")[0];
 }
 
 function renderConn(d) {
@@ -2107,217 +976,160 @@ function renderConn(d) {
    monogram tile from the name otherwise. Both arrive as a data URL from
    app_icons.py, so this does not have to know which it got - and the empty
    .ico square stays as the fallback if a row somehow has neither. */
-function appIconImg(row) {
-  if (!row.icon) return "";
-  return `<img src="${esc(row.icon)}" alt="" width="22" height="22">`;
+function appIconImg(row, size) {
+  if (!row || !row.icon) return "";
+  return `<img src="${esc(row.icon)}" alt="" width="${size}" height="${size}">`;
+}
+
+const CAPTURE_OPTIONS = [
+  { value: "default", label: "Usual" },
+  { value: "record", label: "Record" },
+  { value: "buffer", label: "Replay only" },
+  { value: "both", label: "Both" },
+];
+const gameKey = (name) => (name || "").toLowerCase();
+
+function renderPending(p) {
+  const host = $("pending-core");
+  host.hidden = !p;
+  // Leave the name alone while it is being typed.
+  if (!p || (host.contains(document.activeElement) && document.activeElement.matches("input"))) return;
+  setHtmlIfChanged(host, `
+    <p class="pending-ask">Is <b>${esc(p.name)}</b> a game?</p>
+    <input class="field-input no-drag" data-pending-name type="text" aria-label="Folder name"
+           value="${esc(p.name)}" autocomplete="off">
+    <button class="pill primary no-drag" data-classify="1" data-key="${esc(p.key)}">Yes, record it</button>
+    <button class="text-btn no-drag" data-classify="0" data-key="${esc(p.key)}">No, ignore it</button>`);
 }
 
 function renderGames(d) {
   const g = d.games;
-  const pending = g.pending || [];
-  const card = $("pending-card");
-  const core = $("pending-core");
-  if (!pending.length) {
-    core.innerHTML = `<div class="empty" style="min-height:64px;width:100%">Nothing awaiting a decision.</div>`;
+  renderPending((g.pending || [])[0]);
+
+  const ignored = gamesState.tab === "ignored";
+  $("games-list").closest(".split").dataset.tab = gamesState.tab;
+  const tab = (key, label, n) =>
+    `<button type="button" data-games-tab="${key}" aria-pressed="${gamesState.tab === key}">${label} <span>${n}</span></button>`;
+  setHtmlIfChanged($("games-tab"), tab("games", "Games", g.games.length) + tab("ignored", "Ignored", g.non_games.length));
+
+  const q = gamesState.query.trim().toLowerCase();
+  const rows = (ignored ? g.non_games : g.games).filter((r) => !q || r.name.toLowerCase().includes(q));
+  const list = $("games-list");
+  if (!rows.length) {
+    setHtmlIfChanged(list, `<p class="quiet-text">${q ? "No matches." : ignored ? "Nothing ignored yet."
+      : "No games yet. Start one and Nebula asks once."}</p>`);
+  } else if (ignored) {
+    setHtmlIfChanged(list, rows.map((r) => `
+      <div class="grow-row is-app" data-promote="${esc(r.name)}">
+        <span class="ico">${appIconImg(r, 24)}</span><span class="nm">${esc(r.name)}</span>
+        <button class="text-btn no-drag" type="button" data-promote-btn>It's a game</button>
+      </div>`).join(""));
   } else {
-    const p = pending[0];
-    core.innerHTML = `
-      <div class="pending-icon">?</div>
-      <div class="pending-body">
-        <span class="pending-badge">Unclassified</span>
-        <div class="pending-name">${esc(p.name)}</div>
-        <div class="pending-sub">${esc(p.sub)}</div>
-        <label class="pending-folder">
-          <span>Folder name</span>
-          <input class="field-input no-drag" data-pending-name type="text"
-                 value="${esc(p.name)}" autocomplete="off">
-        </label>
-      </div>
-      <div class="pending-actions">
-        <button class="pill no-drag" data-classify="1" data-key="${esc(p.key)}">It's a game</button>
-        <button class="pill ghost no-drag" data-classify="0" data-key="${esc(p.key)}">Not a game</button>
-      </div>`;
-  }
-
-  $("games-head").textContent = `Games ${g.games.length}`;
-  $("nongames-head").textContent = `Not games ${g.non_games.length}`;
-  $("games-foot").textContent = g.foot_games || "";
-  $("nongames-foot").textContent = g.foot_non || "";
-
-  const glist = $("games-list");
-  if (!g.games.length) {
-    glist.innerHTML = `<div class="empty">Nothing classified yet.<br>Launch a game — Nebula asks once and remembers.</div>`;
-  } else {
-    glist.innerHTML = g.games.map((row) => {
-      const basename = (row.exes && row.exes[0]) || "";
-      const active = profileState.basename === basename;
-      const capDefault = g.default_capture || "record";
-      const capNames = { record: "Recording", buffer: "Buffer", both: "Both" };
-      const captureBox = listboxHtml({
-        className: "field-select grow-capture",
-        ariaLabel: "When this game launches",
-        capture: basename,
-        value: row.capture || "default",
-        options: [
-          { value: "default", label: "Default (" + (capNames[capDefault] || "Recording") + ")" },
-          { value: "record", label: "Recording" },
-          { value: "buffer", label: "Buffer" },
-          { value: "both", label: "Both" },
-        ],
-      });
-      return `
-      <div class="grow-row has-capture ${active ? "is-selected" : ""}" data-game="${esc(row.name)}"
-           data-basename="${esc(basename)}">
-        <span class="ico">${appIconImg(row)}</span>
-        <span class="nm">${esc(row.name)}</span>
-        <span class="meta">${esc(row.meta)}</span>
-        ${captureBox}
-      </div>`;
-    }).join("");
-    glist.querySelectorAll(".listbox").forEach(bindListboxValue);
-  }
-
-  const nlist = $("nongames-list");
-  if (!g.non_games.length) {
-    nlist.innerHTML = `<div class="empty">Nothing ignored yet.</div>`;
-  } else {
-    nlist.innerHTML = g.non_games.map((row) => `
-      <div class="grow-row is-app" data-promote="${esc(row.name)}" title="Right-click to move back to Games">
-        <span class="ico">${appIconImg(row)}</span>
-        <span class="nm">${esc(row.name)}</span>
-        <span class="meta">${esc(row.meta)}</span>
-      </div>`).join("");
-  }
-
-  if (currentPane === "games") {
-    const n = pending.length;
-    $("pane-eyebrow").textContent =
-      profileState.name ? `${profileState.name} · encoder profile`
-        : (n ? `${n} awaiting your call` : PANE_META.games.eyebrow);
+    // What you actually record comes first; the rest of the library follows.
+    const clips = {};
+    for (const c of (d.clips_panel || {}).games || []) if (c.key) clips[gameKey(c.key)] = c.count;
+    const count = (r) => clips[gameKey(r.name)] || 0;
+    const played = rows.filter(count).sort((a, b) => count(b) - count(a)), rest = rows.filter((r) => !count(r));
+    const line = (r) => {
+      const exe = (r.exes && r.exes[0]) || "";
+      return `<button class="grow-row no-drag" type="button" data-game="${esc(r.name)}" data-basename="${esc(exe)}"
+          aria-pressed="${!!exe && profileState.basename === exe}">
+        <span class="ico">${appIconImg(r, 24)}</span><span class="nm">${esc(r.name)}</span>
+        ${count(r) ? `<span class="meta">${count(r)}</span>` : ""}</button>`;
+    };
+    setHtmlIfChanged(list, (played.length ? `<h3>Recorded</h3>${played.map(line).join("")}` : "")
+      + (rest.length ? `<h3>${played.length ? "Everything else" : "Library"}</h3>${rest.map(line).join("")}` : ""));
+    // Open on the game you record most, so the page never starts half empty.
+    const first = played.concat(rest).find((r) => r.exes && r.exes[0]);
+    if (!profileState.basename && !pendingGameSelect && first) pendingGameSelect = first.name;
   }
 
   if (pendingGameSelect) {
-    const want = pendingGameSelect;
+    const want = g.games.find((r) => r.name === pendingGameSelect);
     pendingGameSelect = "";
-    const row = glist.querySelector(`[data-game="${CSS.escape(want)}"]`);
-    if (row) selectGame(row.dataset.basename, row.dataset.game);
+    if (want && want.exes && want.exes[0]) selectGame(want.exes[0], want.name);
   }
 }
 
-function profileFieldHtml(key, label, value, kind, err) {
-  const errHtml = err ? `<div class="field-error">${esc(err)}</div>` : "";
-  if (kind === "bool") {
-    const on = value === true || value === "true" || value === "on";
-    return `<div class="field toggle ${err ? "is-error" : ""}" data-profile-key="${esc(key)}">
-      <div class="toggle-copy">
-        <div class="field-head">
-          <span class="field-label">${esc(label)}</span>
-          <span class="field-key">${esc(key)}</span>
-        </div>
-      </div>
-      <button type="button" class="switch no-drag ${on ? "is-on" : ""}" data-profile-toggle="${esc(key)}"
-              aria-pressed="${on}"></button>
-      ${errHtml}
-    </div>`;
-  }
-  if (kind === "encoder") {
-    const options = [{ value: "", label: PROFILE_INHERIT }]
-      .concat(Object.entries(PROFILE_ENCODERS).map(([id, nm]) => ({ value: id, label: nm })));
-    return `<div class="field ${err ? "is-error" : ""}" data-profile-key="${esc(key)}">
-      <div class="field-head">
-        <span class="field-label">${esc(label)}</span>
-        <span class="field-key">${esc(key)}</span>
-      </div>
-      ${listboxHtml({
-        className: "field-select",
-        options,
-        value: value || "",
-        profile: key,
-      })}
-      ${errHtml}
-    </div>`;
-  }
-  if (kind === "fps") {
-    const options = [{ value: "", label: PROFILE_INHERIT }]
-      .concat(PROFILE_FPS.map((n) => ({ value: String(n), label: String(n) })));
-    return `<div class="field ${err ? "is-error" : ""}" data-profile-key="${esc(key)}">
-      <div class="field-head">
-        <span class="field-label">${esc(label)}</span>
-        <span class="field-key">${esc(key)}</span>
-      </div>
-      ${listboxHtml({
-        className: "field-select",
-        options,
-        value: value != null && value !== "" ? String(value) : "",
-        profile: key,
-      })}
-      ${errHtml}
-    </div>`;
-  }
-  const unit = key === "bitrate_kbps" ? `<span class="field-unit">kb/s</span>` : "";
-  const ph = key === "res" ? "2560x1440"
-    : key === "bitrate_kbps" ? "18000"
-    : key === "scene" ? "leave blank to keep the current scene" : "";
-  return `<div class="field ${err ? "is-error" : ""}" data-profile-key="${esc(key)}">
-    <div class="field-head">
-      <span class="field-label">${esc(label)}</span>
-      <span class="field-key">${esc(key)}</span>
-      ${unit}
+/* One setting to a line: what it is on the left, the control on the right. The
+   config key is in the tooltip for anyone who edits the file by hand. */
+function lineHtml({ key, label, hint, control, err, wide, attrs }) {
+  const [short, more] = splitHint(hint);
+  return `<div class="line${wide ? " is-wide" : ""}${err ? " is-error" : ""}" ${attrs || ""}>
+    <div class="line-copy">
+      <span class="line-label" title="${esc(key || "")}">${esc(label)}</span>
+      ${short ? `<p class="line-hint">${esc(short)}${more
+        ? ` <button type="button" class="more no-drag" data-more>More</button><span hidden>${esc(more)}</span>` : ""}</p>` : ""}
+      ${err ? `<p class="field-error">${esc(err)}</p>` : ""}
     </div>
-    <input class="field-input no-drag" data-profile="${esc(key)}"
-           value="${esc(value ?? "")}" placeholder="${esc(ph)}" autocomplete="off">
-    ${errHtml}
+    <div class="line-control">${control}</div>
   </div>`;
+}
+
+/* First sentence, and whatever follows it. */
+function splitHint(hint) {
+  const m = /^(.{12,}?(?<!\be\.g|\bi\.e)[.?!])\s+(?=[A-Z0-9])(.+)$/s.exec(hint || "");
+  return m ? [m[1], m[2]] : [hint || "", ""];
+}
+
+const switchHtml = (attr, key, on, label) =>
+  `<button type="button" class="switch no-drag ${on ? "is-on" : ""}" ${attr}="${esc(key)}" aria-pressed="${on}" aria-label="${esc(label)}"></button>`;
+
+function profileLine(key, label, hint, value, err) {
+  const menu = key === "fps" ? PROFILE_FPS.map((n) => ({ value: String(n), label: `${n} fps` }))
+    : key === "encoder" ? Object.entries(PROFILE_ENCODERS).map(([id, nm]) => ({ value: id, label: nm })) : null;
+  const text = value == null ? "" : String(value);
+  const control = menu
+    ? listboxHtml({ className: "field-select", ariaLabel: label, profile: key, value: text,
+      options: [{ value: "", label: PROFILE_INHERIT }].concat(menu) })
+    : `<input class="field-input no-drag" data-profile="${esc(key)}" aria-label="${esc(label)}"
+         value="${esc(text)}" placeholder="${PROFILE_INHERIT}" autocomplete="off">`;
+  return lineHtml({ key, label, hint, control, err });
+}
+
+/* The newest still Nebula has of this game, so the page shows the game itself. */
+function gameStill(name) {
+  const clip = ((fullClipsPanel && fullClipsPanel.clips) || [])
+    .filter((c) => c.thumb && gameKey(c.game) === gameKey(name)).sort((a, b) => b.mtime - a.mtime)[0];
+  return clip ? clip.thumb : "";
 }
 
 function renderProfilePanel(errs) {
   const host = $("profile-body");
-  const meta = $("profile-meta");
   if (!host) return;
+  // The page repaints every second or so. Never under somebody's typing.
+  if (!errs && (host.contains(document.activeElement) && document.activeElement.matches("input")
+    || (listboxState.host && host.contains(listboxState.host)))) return;
+  if (!profileState.basename) { setHtmlIfChanged(host, ""); return; }
   errs = errs || {};
-  if (!profileState.basename) {
-    if (meta) meta.textContent = "";
-    host.innerHTML = `<div class="empty profile-empty">Select a game to edit its encoder profile.</div>`;
-    return;
-  }
   const p = profileState.profile || {};
-  const hasProfile = p && Object.keys(p).length > 0;
-  if (meta) meta.textContent = profileState.summary || (hasProfile ? "" : "inherits default");
-  const inheritNote = (!hasProfile && !profileState.summary)
-    ? `<div class="profile-inherit">inherits default profile</div>` : "";
-  const gbLine = profileState.gb
-    ? `<div class="profile-estimate">Estimated <b>${profileState.gb.toFixed(1)} GB/h</b> at this bitrate</div>`
-    : `<div class="profile-estimate is-hidden" id="profile-estimate"></div>`;
-  host.innerHTML = `
-    <div class="profile-title">${esc(profileState.name)}</div>
-    ${profileState.summary
-      ? `<div class="profile-summary">${esc(profileState.summary)}</div>` : ""}
-    ${inheritNote}
-    <div class="profile-folder field">
-      <div class="field-head">
-        <span class="field-label">Folder / display name</span>
-      </div>
-      <div class="profile-folder-row">
-        <input class="field-input no-drag" data-game-name type="text"
-               value="${esc(profileState.name)}" autocomplete="off"
-               placeholder="Recording folder name">
-        <button type="button" class="pill ghost no-drag" data-rename-game>Save name</button>
-      </div>
-      <div class="field-hint">Future recordings only — existing folders stay put.</div>
-    </div>
-    <div class="profile-fields">
-      ${profileFieldHtml("enabled", "Profile enabled", p.enabled !== false, "bool", errs.enabled)}
-      <div class="profile-grid">
-        ${profileFieldHtml("res", "Resolution", p.res || "", "text", errs.res)}
-        ${profileFieldHtml("fps", "Frame rate", p.fps || "", "fps", errs.fps)}
-        ${profileFieldHtml("encoder", "Encoder", p.encoder || "", "encoder", errs.encoder)}
-        ${profileFieldHtml("bitrate_kbps", "Bitrate", p.bitrate_kbps || "", "text", errs.bitrate_kbps)}
-      </div>
-      ${profileFieldHtml("scene", "OBS scene", p.scene || "", "text", errs.scene)}
-    </div>
-    ${gbLine}`;
+  const row = lastSnapshot && lastSnapshot.games.games.find((r) => (r.exes || [])[0] === profileState.basename);
+  const usual = { record: "records it", buffer: "keeps a replay ready", both: "does both" };
+  const def = (lastSnapshot && lastSnapshot.games.default_capture) || "record";
+  const still = gameStill(profileState.name);
+  setHtmlIfChanged(host, `
+    <header class="game-head">
+      ${still ? `<img class="game-still" src="${still}" alt="">` : `<span class="game-icon">${appIconImg(row, 48)}</span>`}
+      <h2 class="game-name">${esc(profileState.name)}</h2>
+    </header>
+    ${lineHtml({ key: profileState.basename, label: "When it starts", hint: `Usual ${usual[def] || usual.record}.`, wide: true,
+      control: segHtml({ label: "When it starts", options: CAPTURE_OPTIONS, value: (row && row.capture) || "default",
+        attrs: `data-capture="${esc(profileState.basename)}"` }) })}
+    ${lineHtml({ label: "Folder name", hint: "New recordings only. Old folders stay where they are.",
+      control: `<input class="field-input no-drag" data-game-name type="text" aria-label="Folder name"
+        value="${esc(profileState.name)}" autocomplete="off">
+        <button type="button" class="text-btn no-drag" data-rename-game hidden>Save</button>` })}
+    <details class="advanced" data-advanced="game" ${profileState.open || Object.keys(errs).length ? "open" : ""}>
+      <summary class="no-drag">Picture quality <span>${esc(profileState.summary || "same as every game")}</span></summary>
+      ${lineHtml({ key: "enabled", label: "Use these for this game", control: switchHtml("data-profile-toggle", "enabled", p.enabled !== false, "Use these for this game"), err: errs.enabled })}
+      ${profileLine("res", "Resolution", "For example 2560x1440.", p.res, errs.res)}
+      ${profileLine("fps", "Frame rate", "", p.fps, errs.fps)}
+      ${profileLine("encoder", "Encoder", "", p.encoder, errs.encoder)}
+      ${profileLine("bitrate_kbps", "Bitrate", profileState.gb
+        ? `In kb/s. About ${profileState.gb.toFixed(1)} GB an hour.` : "In kb/s, for example 18000.", p.bitrate_kbps, errs.bitrate_kbps)}
+      ${profileLine("scene", "OBS scene", "", p.scene, errs.scene)}
+    </details>`);
   host.querySelectorAll(".listbox").forEach(bindListboxValue);
-  ensureSpots();
 }
 
 async function saveGameDisplayName() {
@@ -2346,7 +1158,7 @@ async function selectGame(basename, name) {
   basename = (basename || "").trim();
   name = (name || "").trim();
   if (!basename) return;
-  profileState = { basename, name, profile: null, summary: "", gb: null };
+  profileState = { basename, name, profile: null, summary: "", gb: null, open: profileState.open };
   const r = await window.pywebview.api.profile_get(basename);
   if (!r.ok) {
     fail("profile", r.error || "load failed");
@@ -2359,7 +1171,15 @@ async function selectGame(basename, name) {
   profileState.gb = r.gb_per_hour != null ? r.gb_per_hour : null;
   renderProfilePanel();
   if (lastSnapshot) renderGames(lastSnapshot);
-  if (currentPane === "games") showPane("games");
+  // Its picture comes from the clip list, which only the Clips page has asked for.
+  if (!fullClipsPanel) loadClipRows(() => renderProfilePanel());
+}
+
+function loadClipRows(then) {
+  if (clipsRowsPending) return;
+  clipsRowsPending = true;
+  window.pywebview.api.clips_rows().then((panel) => { fullClipsPanel = panel; then(); })
+    .catch((e) => fail("clips", e)).finally(() => { clipsRowsPending = false; });
 }
 
 function collectProfileRaw() {
@@ -2566,7 +1386,8 @@ async function runPaletteRow(idx) {
     fail("palette", r.error || "action failed");
     return;
   }
-  if (r.goto) showPane(r.goto);
+  // A chosen game opens on the full page, which can select it.
+  if (r.goto) showPane(r.goto, !!r.select);
   if (r.select) pendingGameSelect = r.select;
   await load();
 }
@@ -2580,148 +1401,38 @@ function renderMacropad(d) {
   $("macropad-foot").textContent = m.foot;
 }
 
-function fillRemoteMeta(el, text) {
-  if (!el) return;
-  if (text) {
-    el.hidden = false;
-    el.textContent = text;
-  } else {
-    el.hidden = true;
-    el.textContent = "";
-  }
-}
-
-function fillRemotePeers(el, peers) {
-  if (!el) return;
-  el.innerHTML = "";
-  if (!peers || !peers.length) {
-    el.hidden = true;
-    return;
-  }
-  el.hidden = false;
-  for (const p of peers) {
-    const li = document.createElement("li");
-    if (p.online) li.classList.add("is-online");
-    if (p.active) li.classList.add("is-active");
-    if (p.nas) li.classList.add("is-nas");
-    const left = document.createElement("div");
-    left.className = "remote-peer-main";
-    const name = document.createElement("span");
-    name.className = "remote-peer-name";
-    name.textContent = p.name || "—";
-    left.appendChild(name);
-    if (p.ip) {
-      const ip = document.createElement("span");
-      ip.className = "remote-peer-ip";
-      ip.textContent = p.ip;
-      left.appendChild(ip);
-    }
-    const status = document.createElement("span");
-    status.className = "remote-peer-status";
-    status.textContent = p.status || "";
-    li.appendChild(left);
-    li.appendChild(status);
-    el.appendChild(li);
-  }
+function showText(id, text) {
+  const el = $(id);
+  el.textContent = text || "";
+  el.hidden = !text;
 }
 
 function renderRemote(d) {
   const r = d.remote;
   if (!r) return;
-  const blurb = $("remote-blurb");
-  if (blurb) blurb.textContent = r.blurb || "";
+  const moon = r.moonlight || {}, ctrl = moon.control || {}, live = moon.state === "live";
+  $("moon").dataset.state = moon.state || "unknown";
+  $("moon-status").textContent = moon.label || "";
+  const host = ctrl.host || (moon.host && (moon.host.name || moon.host.addr)) || "";
+  $("moon-detail").textContent = live ? moon.detail || ""
+    : moon.note || (!ctrl.installed ? "Moonlight isn't installed, and it's optional."
+      : ctrl.host ? `Ready to connect to ${host}.`
+        : host ? `Last used with ${host}. Choose a PC in settings to connect from here.`
+          : "Choose a PC in settings to connect from here.");
+  // Only what can be pressed right now.
+  $("btn-moon-connect").hidden = $("btn-moon-connect").disabled = live || !ctrl.can_connect;
+  $("btn-moon-disconnect").hidden = !(live || ctrl.client_running);
+  $("btn-moon-open").hidden = !ctrl.installed;
 
-  const moon = Object.assign({}, r.moonlight || {});
-  // Dev preview: ?moonlive=1 forces the live orb colours without a real stream.
-  if (/\bmoonlive=1\b/.test(location.search || "")) {
-    moon.state = "live";
-    moon.label = "Stream live";
-    moon.detail = "Preview — orb colours while a remote session is live.";
-  }
-  const moonState = moon.state || "unknown";
-  const moonDot = $("moon-dot");
-  if (moonDot) moonDot.dataset.state = moonState;
-  const moonOrb = $("moon-orb");
-  if (moonOrb) moonOrb.dataset.state = moonState;
-  $("moon-status").textContent = moon.label || "—";
-  $("moon-detail").textContent = moon.detail || "";
-  const moonNote = $("moon-note");
-  if (moonNote) {
-    if (moon.note) {
-      moonNote.hidden = false;
-      moonNote.textContent = moon.note;
-    } else {
-      moonNote.hidden = true;
-      moonNote.textContent = "";
-    }
-  }
-  const moonVer = $("moon-ver");
-  if (moonVer) {
-    if (moon.version) {
-      moonVer.hidden = false;
-      moonVer.textContent = moon.version;
-    } else {
-      moonVer.hidden = true;
-      moonVer.textContent = "";
-    }
-  }
-  const hostEl = $("moon-host");
-  const host = moon.host;
-  if (hostEl) {
-    if (host && (host.name || host.addr)) {
-      hostEl.hidden = false;
-      const hn = $("moon-host-name");
-      const ha = $("moon-host-addr");
-      if (hn) hn.textContent = host.name || "";
-      if (ha) {
-        ha.textContent = host.addr || "";
-        ha.hidden = !host.addr;
-      }
-    } else {
-      hostEl.hidden = true;
-    }
-  }
-
-  const ctrl = moon.control || {};
-  const target = $("moon-target");
-  if (target) {
-    if (ctrl.host) {
-      target.hidden = false;
-      target.textContent = `Connect · ${ctrl.host} · ${ctrl.app || "Desktop"} · ${ctrl.display_mode || "borderless"}`;
-    } else if (!ctrl.installed) {
-      target.hidden = false;
-      target.textContent = "Optional. Install Moonlight and set a host if you want remote play.";
-    } else {
-      target.hidden = false;
-      target.textContent = "Set a host in Settings to enable Connect.";
-    }
-  }
-  const btnConnect = $("btn-moon-connect");
-  const btnDisc = $("btn-moon-disconnect");
-  const btnOpen = $("btn-moon-open");
-  if (btnConnect) btnConnect.disabled = !ctrl.can_connect;
-  if (btnDisc) btnDisc.disabled = !ctrl.client_running && moon.state !== "live";
-  if (btnOpen) btnOpen.disabled = !ctrl.installed;
-
-  const tail = r.tailscale || {};
-  const tailDot = $("tail-dot");
-  if (tailDot) tailDot.dataset.state = tail.state || "unknown";
-  $("tail-status").textContent = tail.label || "—";
-  $("tail-detail").textContent = tail.detail || "";
-  fillRemoteMeta($("tail-meta"), tail.meta || "");
-  fillRemotePeers($("tail-peers"), tail.peers);
-
-  const offCard = $("remote-offload-card");
-  const offText = $("remote-offload");
-  if (offCard && offText) {
-    if (r.offload && r.offload.enabled && r.offload.text) {
-      offCard.hidden = false;
-      offText.textContent = r.offload.text;
-    } else {
-      offCard.hidden = true;
-      offText.textContent = "";
-    }
-  }
+  const tail = r.tailscale || {}, peers = tail.peers || [];
+  $("tail-status").textContent = tail.state === "up" ? "" : [tail.label, tail.detail].filter(Boolean).join(". ");
+  $("tail-status").title = tail.meta || "";
+  setHtmlIfChanged($("tail-peers"), peers.filter((p) => p.online || p.active).map((p) => `
+    <li><span>${esc(p.name || p.ip || "")}</span><span class="peer-ip">${esc(p.ip || "")}</span>
+      <span class="peer-state">${p.active ? "In use" : ""}</span></li>`).join(""));
+  const off = peers.filter((p) => !p.online && !p.active).map((p) => p.name || p.ip);
+  showText("tail-offline", off.length ? `Offline: ${off.join(", ")}` : "");
+  showText("remote-offload", r.offload && r.offload.enabled ? r.offload.text : "");
 }
 
 async function moonlightAction(kind) {
@@ -2755,72 +1466,19 @@ async function moonlightAction(kind) {
   }
 }
 
-/* The appearance layer: four keys, and each one is an override of tokens that
-   tokens.css already generates. No second stylesheet, no per-theme rules - the
-   preference lands as a handful of variables on :root and everything that
-   reads them follows. The ground colours are not among them on purpose. */
+let buildInfo = {};
 function applyVersion(info) {
-  const badge = $("build-badge");
-  if (!badge || !info) return;
-  badge.textContent = info.display || info.release || "";
-  badge.title = info.detail || "";
-  badge.dataset.channel = info.channel || "";
+  if (info) buildInfo = info;
 }
 
+/* Preferences land as a few variables on :root and two data attributes that
+   pick the scene's palette and the layout. No second stylesheet. */
 function applyAppearance(a) {
   if (!a) return;
   const root = document.documentElement;
-  const hue = a.accent || "violet";
-  for (const [to, from] of [
-    ["--accent", `--accent-${hue}`],
-    ["--accent-text", `--accent-${hue}-text`],
-    ["--accent-rgb", `--accent-${hue}-rgb`],
-  ]) {
-    root.style.setProperty(to, `var(${from})`);
-  }
   root.style.setProperty("--density", String((a.densities || {})[a.density] ?? 1));
   root.style.setProperty("--radius-scale", String((a.radii || {})[a.radius] ?? 1));
-  for (const mode of ["aurora", "subtle", "off"]) {
-    root.classList.toggle(`motion-${mode}`, a.motion === mode);
-  }
-
-  const glass = a.glass || "frosted";
-  const glassA = { clearer: 0.58, frosted: 0.78, solid: 0.94 };
-  const glassBlur = { clearer: "14px", frosted: "22px", solid: "0px" };
-  root.style.setProperty("--core-a", String(glassA[glass] ?? 0.78));
-  root.style.setProperty("--glass-blur", glassBlur[glass] ?? "22px");
-  for (const g of ["clearer", "frosted", "solid"]) {
-    root.classList.toggle(`glass-${g}`, glass === g);
-  }
-
-  const glow = a.glow || "vivid";
-  const glowA = { soft: 0.22, vivid: 0.48, neon: 0.85 };
-  root.style.setProperty("--accent-glow", String(glowA[glow] ?? 0.48));
-  for (const g of ["soft", "vivid", "neon"]) {
-    root.classList.toggle(`glow-${g}`, glow === g);
-  }
-
-  const chrome = a.chrome || "satin";
-  const chromeA = { matte: 0.03, satin: 0.1, chrome: 0.22 };
-  root.style.setProperty("--chrome-edge", String(chromeA[chrome] ?? 0.1));
-  for (const c of ["matte", "satin", "chrome"]) {
-    root.classList.toggle(`chrome-${c}`, chrome === c);
-  }
-
-  const orbit = a.orbit || "slow";
-  for (const o of ["off", "slow", "pulse"]) {
-    root.classList.toggle(`orbit-${o}`, orbit === o);
-  }
-
-  const starKey = a.stars || "default";
-  const mult = (a.star_mults && a.star_mults[starKey]) ?? ({ sparse: 0.45, default: 1, dense: 1.75 }[starKey] ?? 1);
-  const prev = backdropState.starMult;
-  backdropState.starMult = mult;
-  root.style.setProperty("--star-mult", String(mult));
-  for (const s of ["sparse", "default", "dense"]) {
-    root.classList.toggle(`stars-${s}`, starKey === s);
-  }
-  if (backdropState.bg && prev !== mult) rebakeStars();
+  applyScene(a);
 }
 
 /* Settings fields write on blur. The 1–5s snapshot poll used to rebuild
@@ -2840,47 +1498,27 @@ function settingsFieldsLocked() {
 
 function renderSettings(d) {
   const s = d.settings;
+  if (!s.groups.length) return;
   applyAppearance(s.appearance);
-  const nav = $("settings-nav");
-  nav.innerHTML = s.groups.map((g) => `
-    <button class="settings-nav-item no-drag ${g.key === settingsGroup ? "is-active" : ""}"
-            data-group="${esc(g.key)}">${esc(g.title)}</button>`).join("");
-
-  $("cfg-path").textContent = s.config_path || "";
-
   const group = s.groups.find((g) => g.key === settingsGroup) || s.groups[0];
-  if (group) settingsGroup = group.key;
-  $("settings-blurb").textContent = (group && group.blurb) || "";
+  settingsGroup = group.key;
+  renderSettingsNav(d);
+  $("settings-title").textContent = group.title;
+  $("settings-blurb").textContent = splitHint(group.blurb)[0];
+  $("settings-saved").textContent = s.saved_at ? `Saved at ${s.saved_at.slice(0, 5)}` : "";
 
-  const fields = s.fields.filter((f) => f.group === settingsGroup);
   const host = $("settings-fields");
-  const preserveFields = settingsFieldsLocked()
-    && host.dataset.group === settingsGroup
-    && host.childElementCount > 0;
-
-  if (!preserveFields) {
-    // Pair host/port and password/reconnect when both present (frame 2c grid).
-    const used = new Set();
-    const chunks = [];
-    const pairWith = {
-      obs_host: "obs_port",
-      obs_password: "reconnect_interval_seconds",
-    };
-    for (const f of fields) {
-      if (used.has(f.key)) continue;
-      const mateKey = pairWith[f.key];
-      const mate = mateKey && fields.find((x) => x.key === mateKey);
-      if (mate) {
-        used.add(f.key); used.add(mate.key);
-        chunks.push(`<div class="field-row-2">${fieldHtml(f)}${fieldHtml(mate)}</div>`);
-      } else {
-        used.add(f.key);
-        chunks.push(fieldHtml(f));
-      }
+  if (!(settingsFieldsLocked() && host.dataset.group === settingsGroup && host.childElementCount)) {
+    const fields = s.fields.filter((f) => f.group === settingsGroup);
+    const main = fields.filter((f) => !f.advanced), more = fields.filter((f) => f.advanced);
+    const html = main.map(fieldHtml).join("") + (more.length ? `
+      <details class="advanced" data-advanced="settings" ${settingsAdvanced ? "open" : ""}>
+        <summary class="no-drag">Advanced <span>${more.length} more</span></summary>${more.map(fieldHtml).join("")}</details>` : "");
+    if (host._lastHtml !== html) {
+      setHtmlIfChanged(host, html);
+      host.querySelectorAll(".listbox").forEach(bindListboxValue);
     }
-    host.innerHTML = chunks.join("");
     host.dataset.group = settingsGroup;
-    host.querySelectorAll(".listbox").forEach(bindListboxValue);
   }
 
   const foot = $("settings-footer");
@@ -2943,59 +1581,71 @@ function renderSettings(d) {
     foot.innerHTML = "";
   }
 
-  if (currentPane === "settings" && s.saved_at) {
-    const actions = $("pane-actions");
-    let stamp = actions.querySelector(".settings-saved");
-    if (!stamp) {
-      stamp = document.createElement("span");
-      stamp.className = "settings-saved";
-      actions.prepend(stamp);
-    }
-    stamp.innerHTML = `<i></i>Saved ${esc(s.saved_at)}`;
+}
+
+/* The groups, and the one thing worth knowing about each without opening it. */
+const SETTINGS_ORDER = [
+  ["appearance", "recording", "replay", "hotkey"],
+  ["obs", "storage", "offload", "gamesync", "remote"],
+  ["updates", "legacy"],
+];
+
+function settingsNote(key, d, value) {
+  switch (key) {
+    case "appearance": return value.appearance_scene === "galaxy" ? "Galaxy" : "Black hole";
+    case "replay": return value.replay_enabled === "on" ? "On" : "Off";
+    case "hotkey": return value.toggle_hotkey || "";
+    case "obs": return d.obs.connected ? "Connected" : "Offline";
+    case "storage": return ((d.forecast || {}).label || "").replace(/^(\d+ days?).*$/, "$1");
+    case "offload": return value.nas_offload_root && !/^Offload off/.test((d.settings.sync_footer || {}).text || "") ? "On" : "Off";
+    case "updates": return d.update_offer && d.update_offer.tag ? "Ready" : "";
+    default: return "";
   }
 }
 
+function renderSettingsNav(d) {
+  const s = d.settings, value = {};
+  for (const f of s.fields) value[f.key] = f.value;
+  const known = SETTINGS_ORDER.flat();
+  const sets = SETTINGS_ORDER.map((keys) => keys.map((k) => s.groups.find((g) => g.key === k)).filter(Boolean));
+  sets[2].push(...s.groups.filter((g) => !known.includes(g.key)));
+  const item = (g) => `<button class="settings-nav-item no-drag" type="button" data-group="${esc(g.key)}"
+      ${g.key === settingsGroup ? 'aria-current="true"' : ""}><span>${esc(g.title)}</span><em>${esc(settingsNote(g.key, d, value))}</em></button>`;
+  setHtmlIfChanged($("settings-nav"), sets.map((set) => `<div>${set.map(item).join("")}</div>`).join("") + `
+    <div>
+      <button class="settings-nav-item no-drag" type="button" data-pane="activity">Activity log</button>
+      <button class="settings-nav-item no-drag" type="button" data-pane="macropad">Macropad</button>
+      <button class="settings-nav-item no-drag" type="button" id="btn-reveal-cfg" title="${esc(s.config_path || "")}">Show config file</button>
+      <p class="build" title="${esc(buildInfo.detail || "")}">${esc(buildInfo.display || buildInfo.release || "")}</p>
+    </div>`);
+}
+
+const SCENE_NAMES = { hole: "Black hole", galaxy: "Galaxy" };
+const sentence = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+
+let settingsError = {};
+
 function fieldHtml(f) {
+  const about = { key: f.key, err: f.key === settingsError.key ? settingsError.text : "", label: f.label, hint: f.hint + (f.restart ? " Takes effect after a restart." : "") };
   if (f.kind === "bool") {
-    const on = f.value === "on";
-    return `<div class="field toggle" data-key="${esc(f.key)}">
-      <div class="toggle-copy">
-        <div class="field-head">
-          <span class="field-label">${esc(f.label)}</span>
-          <span class="field-key">${esc(f.key)}</span>
-        </div>
-        ${f.hint ? `<div class="toggle-hint">${esc(f.hint)}</div>` : ""}
-      </div>
-      <button type="button" class="switch no-drag ${on ? "is-on" : ""}" data-toggle="${esc(f.key)}"
-              aria-pressed="${on}"></button>
-    </div>`;
+    return lineHtml({ ...about, control: switchHtml("data-toggle", f.key, f.value === "on", f.label) });
   }
   if (f.kind === "choice") {
-    const options = (f.choices || []).map((c) => ({ value: c, label: c }));
-    return `<div class="field" data-key="${esc(f.key)}">
-      <div class="field-head">
-        <span class="field-label">${esc(f.label)}</span>
-        <span class="field-key">${esc(f.key)}</span>
-      </div>
-      ${listboxHtml({
-        className: "field-select",
-        options,
-        value: f.value,
-        setting: f.key,
-      })}
-      ${f.hint ? `<div class="field-hint">${esc(f.hint)}</div>` : ""}
-    </div>`;
+    const attrs = `data-setting="${esc(f.key)}"`;
+    if (f.key === "appearance_scene") {
+      return `<div class="scene-pick" role="group" aria-label="Background" data-value="${esc(f.value)}" ${attrs}>
+        ${f.choices.map((c) => `<button type="button" class="no-drag" data-seg="${esc(c)}" aria-pressed="${c === f.value}">
+          <img src="scene-${esc(c)}.webp" alt=""><span>${esc(SCENE_NAMES[c] || sentence(c))}</span></button>`).join("")}</div>`;
+    }
+    const options = f.choices.map((c) => ({ value: c, label: sentence(c) }));
+    return options.length > 4
+      ? lineHtml({ ...about, control: listboxHtml({ className: "field-select", ariaLabel: f.label, options, value: f.value, setting: f.key }) })
+      : lineHtml({ ...about, control: segHtml({ label: f.label, options, value: f.value, attrs }) });
   }
-  const secret = f.kind === "secret" ? ` type="password"` : "";
-  return `<div class="field" data-key="${esc(f.key)}">
-    <div class="field-head">
-      <span class="field-label">${esc(f.label)}</span>
-      <span class="field-key">${esc(f.key)}</span>
-      ${f.unit ? `<span class="field-unit">${esc(f.unit)}</span>` : ""}
-    </div>
-    <input class="field-input no-drag" data-setting="${esc(f.key)}" value="${esc(f.value)}"${secret}>
-    ${f.hint ? `<div class="field-hint">${esc(f.hint)}${f.restart ? " Takes effect after a restart." : ""}</div>` : ""}
-  </div>`;
+  const number = f.kind === "int" || f.kind === "optional_int";
+  return lineHtml({ ...about, wide: f.kind === "path" || f.kind === "list",
+    control: `<input class="field-input no-drag${number ? " is-number" : ""}" data-setting="${esc(f.key)}" aria-label="${esc(f.label)}"
+      value="${esc(f.unit ? String(f.value).replace(/ s$/, "") : f.value)}"${f.kind === "secret" ? ' type="password"' : ""}>${f.unit ? `<span class="unit">${esc(f.unit)}</span>` : ""}` });
 }
 
 let loadPromise = null;
@@ -3028,16 +1678,13 @@ function paintUpdatePrompt(d) {
    and-forget callers never need a catch. */
 /* Pane-scoped renderers. Everything here lives inside exactly one pane body,
    so it only needs to run while that pane is on screen. The rest (connection
-   badge, hero + preview, the rail's forecast, the update prompt) is chrome
+   badge, hero + preview, the storage forecast, the update prompt) is chrome
    or the always-shown hero and is painted on every snapshot - see load().
    Each pane that was skipped is remembered in `staleSections` and painted
    from `lastSnapshot` the moment showPane() reveals it, so switching never
    shows a stale or blank pane. */
 const PANE_SECTIONS = {
-  dashboard: [
-    ["tiles", renderTiles],
-    ["activity", renderActivity],
-  ],
+  activity: [["activity", renderActivity]],
   clips: [
     ["ribbon", renderRibbon],
     ["clips", renderClips],
@@ -3065,28 +1712,26 @@ function paintPane(name, d) {
 function load() {
   if (loadPromise) return loadPromise;
   loadPromise = (async () => {
-    const rateEl = $("fc-rate");
     try {
-      if (rateEl && !dataReady) rateEl.textContent = "loading storage…";
       const d = await window.pywebview.api.snapshot();
       lastSnapshot = d;
       try { renderConn(d); } catch (e) { fail("conn", e); }
       try { renderHero(d); } catch (e) { fail("hero", e); }
       try { await applyPreviewStill(d.hero); } catch (e) { fail("preview", e); }
       try { renderForecast(d); } catch (e) { fail("forecast", e); }
+      try { feedLook(d); } catch (e) { fail("look", e); }
       // The visible pane repaints from this snapshot; every other pane is
       // marked stale and repaints when it is next shown.
       for (const name of Object.keys(PANE_SECTIONS)) {
         if (name === currentPane) paintPane(name, d);
         else staleSections.add(name);
       }
-      // renderSettings also applies the appearance (global CSS vars / star
-      // density). That must follow the snapshot even when Settings is hidden.
+      // renderSettings also applies the appearance (global CSS vars and
+      // the scene). That must follow the snapshot even when Settings is hidden.
       if (currentPane !== "settings") {
         try { applyAppearance(d.settings.appearance); } catch (e) { fail("settings", e); }
       }
       try { paintUpdatePrompt(d); } catch (e) { fail("update", e); }
-      try { ensureSpots(); } catch (e) { fail("spots", e); }
       dataReady = true;
       return d;
     } catch (e) {
@@ -3388,65 +2033,13 @@ function startHud() {
    human can see it. `document.hidden` never fired - a Win32 minimise of a
    frameless WebView2 does not background the document - so the Python host
    calls setAwake(false) on hide and setAwake(true) on show. */
-/* While asleep the backdrop layers (aurora sheets, wisps, star bitmaps) are
-   full-screen composited tiles the GPU keeps alive for no viewer. The
-   .asleep class already pauses their animations; display:none goes further
-   and drops them from the render tree entirely, releasing the tiles. They
-   come back untouched on wake — everything is baked, nothing re-renders.
-   display:none alone still keeps the decoded aurora and star PNGs alive,
-   so those are parked here and written back verbatim on wake. Never
-   rebake on wake: that restarts the drift and changes the picture. */
-let backdropHeld = false;
-let backdropHolding = false;
-let backdropStash = [];
-function stashBackdropBitmaps(bd) {
-  backdropStash = backdropStash.filter((entry) => entry[0].isConnected);
-  const park = (el, prop) => {
-    const value = el.style[prop];
-    if (!value || value === "none") return;
-    const at = backdropStash.findIndex((entry) => entry[0] === el && entry[1] === prop);
-    if (at >= 0) backdropStash[at][2] = value;
-    else backdropStash.push([el, prop, value]);
-    el.style[prop] = "none";
-  };
-  bd.querySelectorAll(".aurora-sheet, .stars").forEach((el) => {
-    park(el, "backgroundImage");
-  });
-}
-function holdBackdropGpu(hold) {
-  if (backdropHolding) return;
-  const bd = document.querySelector(".backdrop");
-  if (hold === backdropHeld) {
-    // A bake that ran while held left fresh bitmaps; park those too.
-    if (hold && bd) stashBackdropBitmaps(bd);
-    return;
-  }
-  backdropHolding = true;
-  try {
-    backdropHeld = hold;
-    if (!bd) return;
-    if (hold) {
-      stashBackdropBitmaps(bd);
-      bd.style.display = "none";
-    } else {
-      for (const [el, prop, value] of backdropStash) {
-        if (el.isConnected) el.style[prop] = value;
-      }
-      backdropStash = [];
-      bd.style.display = "";
-    }
-  } finally {
-    backdropHolding = false;
-  }
-}
-
 function setAwake(on) {
   // First paint wins. Sleep is a GPU optimisation for the tray life; it must
   // never prevent the dashboard from leaving its HTML placeholders.
   if (!on && !dataReady) return;
   const wasAsleep = document.documentElement.classList.contains("asleep");
   document.documentElement.classList.toggle("asleep", !on);
-  holdBackdropGpu(!on);
+  syncScene();
   const el = document.getElementById("hud-vis");
   if (el) el.textContent = on ? "visible" : "asleep";
   if (on && wasAsleep) {
@@ -3456,18 +2049,19 @@ function setAwake(on) {
 window.setAwake = setAwake;
 
 /* Quiet = play mode: window still on screen but a game owns focus. The host
-   pushes this alongside setAwake from _apply_page_gpu; .quiet pauses the
-   aurora/star animations and drops backdrop hit-testing without hiding any
-   chrome, so restoring focus never jumps the composition. */
+   pushes this alongside setAwake from _apply_page_gpu. The scene holds its
+   last frame, so nothing is drawn and restoring focus never jumps. */
 function setQuiet(on) {
   document.documentElement.classList.toggle("quiet", !!on);
+  syncScene();
 }
 window.setQuiet = setQuiet;
 
-/* Dragging the HWND with a live backdrop-filter makes WebView2 flash the
-   page clear. The host sets this for the duration of the move. */
+/* The host sets this for the duration of a window drag, so the compositor has
+   nothing to do but move the window. */
 function setMoving(on) {
   document.documentElement.classList.toggle("moving", !!on);
+  syncScene();
 }
 window.setMoving = setMoving;
 
@@ -3500,11 +2094,11 @@ function ready() {
 function fail(where, err) {
   const msg = String((err && (err.message || err.name)) || err).slice(0, 90);
   console.error(where, err);
-  // hud is hidden unless ?hud=1 — surface on the storage line so a stuck
-  // dashboard is diagnosable without a developer query string.
-  const rate = $("fc-rate");
-  if (rate && !dataReady) {
-    rate.textContent = where + ": " + msg;
+  // hud is hidden unless ?hud=1, so a stuck start says why on the page itself.
+  const hint = $("hero-hint");
+  if (hint && !dataReady) {
+    hint.textContent = where + ": " + msg;
+    hint.classList.remove("is-hidden");
   }
   const hud = $("hud");
   if (!hud) return;
@@ -3544,36 +2138,30 @@ let bootWired = false;
 async function ensureBoot() {
   if (bootCfg) return;
   const cfg = await window.pywebview.api.config();
-  /* Paint steps must not keep this retrying. A throw in the bake used to
-     leave bootCfg unset, so the poll called ensureBoot again on every tick
-     — including while the page was asleep — and re-rasterised the aurora
-     forever. Once config() has answered, one attempt is enough. */
+  /* Paint steps must not keep this retrying. A throw here used to
+     leave bootCfg unset, so the poll called ensureBoot again on every tick,
+     including while the page was asleep. Once config() has answered, one attempt is enough. */
   try {
     applyAppearance(cfg.appearance);
     applyVersion(cfg.version);
-    buildBackdrop(cfg.background, cfg.seed);
-    initDashboard(cfg);
     if (!bootWired) {
       bootWired = true;
-      wireDashCustomise();
       wireSetup();
       wireResizeEdges();
       if (cfg.setup && cfg.setup.needed) startSetup(cfg);
-      ensureSpots();
-      wirePointer(cfg.background.motion.pointer_lean_window_px);
     }
-  } catch (e) { fail("backdrop", e); }
+  } catch (e) { fail("boot", e); }
   bootCfg = cfg;
 }
 
 (async function init() {
-  // Layout exists before the bridge answers, so showPane cannot throw on
-  // a null dashboard and take the snapshot poll down with it.
-  initDashboard(null);
+  // Before the bridge answers: a scene that cannot start must not take the
+  // snapshot poll down with it.
+  try { startSession(); } catch (e) { fail("scene", e); }
   await ready();
   try {
     await ensureBoot();
-  } catch (e) { fail("backdrop", e); }
+  } catch (e) { fail("boot", e); }
   try { startHud(); } catch (e) { fail("hud", e); }
   try {
     const bootAsleep = document.documentElement.classList.contains("asleep");
@@ -3594,7 +2182,7 @@ async function ensureBoot() {
       // Keep retrying until the first snapshot lands, even if something
       // flipped .asleep during boot.
       if (!bootCfg) {
-        try { await ensureBoot(); } catch (e) { fail("backdrop", e); }
+        try { await ensureBoot(); } catch (e) { fail("boot", e); }
       }
       if (!asleep || !dataReady) {
         try { await load(); } catch (_) { /* fail() already surfaced */ }
@@ -3606,7 +2194,7 @@ async function ensureBoot() {
       const disc = lastSnapshot && lastSnapshot.hero &&
         lastSnapshot.hero.state === "disconnected";
       if (!dataReady) pollMs = 2000;
-      else pollMs = asleep ? 8000 : (live || looking || disc ? 1000 : (onClips ? 3000 : 5000));
+      else pollMs = asleep ? 8000 : (live || looking || disc || obsView.live ? 1000 : (onClips ? 3000 : 5000));
       setTimeout(pollLoop, pollMs);
     };
     setTimeout(pollLoop, 400);
@@ -3625,31 +2213,23 @@ async function ensureBoot() {
     const bootQ = new URLSearchParams(location.search);
     if (bootQ.get("palette") === "1") openPalette();
     if (bootQ.get("listbox") === "1") {
-      showPane("clips");
+      showPane("clips", true);
       setTimeout(() => {
         const lb = $("clip-sort");
         if (lb) openListbox(lb);
       }, 900);
-    }
-    if (bootQ.get("customise") === "1") {
-      showPane("dashboard");
-      const omit = (bootQ.get("dashomit") || "").split(",").map((s) => s.trim()).filter(Boolean);
-      if (omit.length) {
-        applyDashLayout(dashLayout.filter((it) => !omit.includes(it.id)), { animate: false });
-      }
-      setDashEditing(true);
     }
     /* ?settings=<group> — the Settings pane opens on "obs", which has no
        boolean fields, so the toggle row could not be photographed at all.
        Same shape as the switches above. e.g. ?settings=replay */
     if (bootQ.get("settings")) {
       settingsGroup = bootQ.get("settings");
-      showPane("settings");
+      showPane("settings", true);
       if (lastSnapshot) renderSettings(lastSnapshot);
     }
     if (bootQ.get("game")) {
       const gname = bootQ.get("game");
-      showPane("games");
+      showPane("games", true);
       const g = (lastSnapshot && lastSnapshot.games && lastSnapshot.games.games) || [];
       const row = g.find((x) => x.name === gname);
       if (row && row.exes && row.exes[0]) await selectGame(row.exes[0], row.name);
@@ -3659,16 +2239,21 @@ async function ensureBoot() {
 
 async function commitSetting(key, raw) {
   const r = await window.pywebview.api.set_setting(key, raw);
+  settingsError = r.ok ? {} : { key, text: `Not saved: ${r.error || "Nebula didn't accept that"}` };
   if (!r.ok) {
     fail("settings", r.error || "reject");
+    // The markup may match the last paint while the box holds the bad value.
+    $("settings-fields")._lastHtml = null;
     await load();
     return;
   }
   if (r.saved_at && lastSnapshot) {
     lastSnapshot.settings.saved_at = r.saved_at;
-    if (currentPane === "settings") {
-      showPane("settings");
-    }
+    // Show it at once. A field you have moved on to keeps its cursor.
+    const field = lastSnapshot.settings.fields.find((f) => f.key === key);
+    if (field && (field.kind === "choice" || field.kind === "bool")) field.value = raw;
+    if (r.appearance) lastSnapshot.settings.appearance = r.appearance;
+    if (currentPane === "settings") renderSettings(lastSnapshot);
   }
 }
 
@@ -3734,12 +2319,6 @@ document.addEventListener("click", async (e) => {
     closeListboxPanel(false);
   }
 
-  if (e.target.closest("#btn-customise")) {
-    toggleCustomise();
-    if (currentPane === "dashboard") showPane("dashboard");
-    return;
-  }
-
   if (e.target.closest("#btn-palette")) {
     openPalette();
     return;
@@ -3758,15 +2337,57 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
+  const seg = e.target.closest("[data-seg]");
+  if (seg) {
+    const host = seg.parentElement;
+    if (host.dataset.value === seg.dataset.seg) return;
+    host.dataset.value = host.value = seg.dataset.seg;
+    for (const b of host.children) b.setAttribute("aria-pressed", String(b === seg));
+    host.dispatchEvent(new Event("change", { bubbles: true }));
+    return;
+  }
+
+  const more = e.target.closest("[data-more]");
+  if (more) {
+    more.nextElementSibling.hidden = false;
+    more.remove();
+    return;
+  }
+
+  const gamesTab = e.target.closest("[data-games-tab]");
+  if (gamesTab) {
+    gamesState.tab = gamesTab.dataset.gamesTab;
+    $("games-list").scrollTop = 0;
+    renderGames(lastSnapshot);
+    return;
+  }
+
+  if (e.target.closest("[data-promote-btn]")) {
+    await promoteApp(e.target.closest("[data-promote]"));
+    return;
+  }
+
+  if (e.target.closest("#btn-moon-setup")) {
+    settingsGroup = "remote";
+    showPane("settings", true);
+    if (lastSnapshot) renderSettings(lastSnapshot);
+    return;
+  }
+
   const gameRow = e.target.closest(".grow-row[data-basename]");
-  if (gameRow && !e.target.closest(".listbox")) {
+  if (gameRow) {
     await selectGame(gameRow.dataset.basename, gameRow.dataset.game);
     return;
   }
 
-  const rail = e.target.closest(".rail-item[data-pane]");
-  if (rail) {
-    showPane(rail.dataset.pane);
+  const page = e.target.closest("button[data-pane]");
+  if (page) {
+    showPane(page.dataset.pane);
+    return;
+  }
+
+  if (e.target.closest("#btn-view")) {
+    toggleObsView();
     return;
   }
 
@@ -3789,13 +2410,6 @@ document.addEventListener("click", async (e) => {
   }
   if (e.target.closest("#btn-reveal-root")) {
     return window.pywebview.api.open_recording_root();
-  }
-
-  const clipGame = e.target.closest(".clip-game");
-  if (clipGame) {
-    clipState.game = clipGame.dataset.game || "";
-    if (lastSnapshot) renderClips(lastSnapshot);
-    return;
   }
 
   const openBtn = e.target.closest("[data-open]");
@@ -3844,9 +2458,6 @@ document.addEventListener("click", async (e) => {
     await load();
     return;
   }
-  if (e.target.closest("#btn-open-folder")) {
-    return window.pywebview.api.open_recording_root();
-  }
   if (e.target.closest("#btn-rescan")) {
     await window.pywebview.api.rescan_steam();
     return;
@@ -3878,7 +2489,9 @@ document.addEventListener("click", async (e) => {
   if (heroAct) {
     const label = heroAct.dataset.heroAction;
     if (label === "Connection settings") {
-      showPane("settings");
+      settingsGroup = "obs";
+      showPane("settings", true);
+      if (lastSnapshot) renderSettings(lastSnapshot);
       return;
     }
     await window.pywebview.api.hero_action(label);
@@ -3903,11 +2516,11 @@ document.addEventListener("click", async (e) => {
     return;
   }
 
-  const nav = e.target.closest(".settings-nav-item");
+  const nav = e.target.closest(".settings-nav-item[data-group]");
   if (nav) {
     settingsGroup = nav.dataset.group;
+    document.querySelector(".settings-main").scrollTop = 0;
     if (lastSnapshot) renderSettings(lastSnapshot);
-    ensureSpots();
     return;
   }
 
@@ -4071,6 +2684,17 @@ document.addEventListener("contextmenu", async (e) => {
   const row = e.target.closest("[data-promote]");
   if (!row) return;
   e.preventDefault();
+  await promoteApp(row);
+});
+
+/* Which folds are open, so a repaint does not close them. */
+document.addEventListener("toggle", (e) => {
+  const kind = e.target.dataset && e.target.dataset.advanced;
+  if (kind === "game") profileState.open = e.target.open;
+  if (kind === "settings") settingsAdvanced = e.target.open;
+}, true);
+
+async function promoteApp(row) {
   const basename = row.dataset.promote || "";
   const suggested = basename.replace(/\.exe$/i, "");
   let name = suggested;
@@ -4083,16 +2707,16 @@ document.addEventListener("contextmenu", async (e) => {
   }
   await window.pywebview.api.promote_non_game(basename, name);
   await load();
-});
+}
 
 document.addEventListener("focusout", async (e) => {
   const pinput = e.target.closest("[data-profile]");
-  if (pinput && !pinput.classList.contains("listbox")) {
+  if (pinput && pinput.matches("input")) {
     await commitProfile(pinput.dataset.profile);
     return;
   }
   const input = e.target.closest("[data-setting]");
-  if (!input || input.classList.contains("listbox")) return;
+  if (!input || !input.matches("input")) return;
   await commitSetting(input.dataset.setting, input.value);
 });
 
@@ -4103,6 +2727,15 @@ document.addEventListener("input", (e) => {
     paintPalette();
     return;
   }
+  if (e.target.id === "game-search") {
+    gamesState.query = e.target.value;
+    if (lastSnapshot) renderGames(lastSnapshot);
+    return;
+  }
+  if (e.target.matches("[data-game-name]")) {
+    e.target.nextElementSibling.hidden = e.target.value.trim() === profileState.name;
+    return;
+  }
   if (e.target.id === "clip-search") {
     clipState.query = e.target.value;
     if (lastSnapshot) renderClips(lastSnapshot);
@@ -4111,8 +2744,13 @@ document.addEventListener("input", (e) => {
 });
 
 document.addEventListener("change", async (e) => {
-  const lb = e.target.closest(".listbox");
+  const lb = e.target.closest(".listbox, .seg, .scene-pick");
   if (!lb) return;
+  if (lb.id === "clip-game") {
+    clipState.game = lb.value;
+    if (lastSnapshot) renderClips(lastSnapshot);
+    return;
+  }
   if (lb.id === "clip-sort") {
     clipState.sort = lb.value;
     if (lastSnapshot) renderClips(lastSnapshot);
@@ -4139,39 +2777,6 @@ document.addEventListener("change", async (e) => {
 });
 
 document.addEventListener("keydown", async (e) => {
-  if (dashEditing && !paletteState.open) {
-    if (e.key === "Escape") {
-      e.preventDefault();
-      cancelCustomise();
-      if (currentPane === "dashboard") showPane("dashboard");
-      return;
-    }
-    const grip = e.target.closest(".dash-strip-grip");
-    if ((e.key === " " || e.key === "Enter") && grip) {
-      e.preventDefault();
-      setKbdHeld(dashKbdHeld ? null : grip.dataset.strip);
-      return;
-    }
-    if (grip && (e.key === "Delete" || e.key === "Backspace")) {
-      e.preventDefault();
-      removeDashBlock(grip.dataset.strip);
-      return;
-    }
-    if (dashKbdHeld && e.shiftKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
-      e.preventDefault();
-      stepKbdSpan(e.key === "ArrowRight" ? 1 : -1);
-      return;
-    }
-    // The layout is an ordered list, so all four arrows step through it. Left
-    // and right read naturally for two modules sharing a row; up and down for
-    // two stacked. Both mean "one place along".
-    if (dashKbdHeld && ["ArrowDown", "ArrowRight", "ArrowUp", "ArrowLeft"].includes(e.key)) {
-      e.preventDefault();
-      moveKbdHeld(e.key === "ArrowDown" || e.key === "ArrowRight" ? 1 : -1);
-      return;
-    }
-  }
-
   if (listboxState.host) {
     if (e.key === "Escape") {
       e.preventDefault();

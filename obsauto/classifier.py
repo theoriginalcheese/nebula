@@ -496,6 +496,8 @@ class Classifier:
                 return False
             entry = dict(prev)
             entry["display_name"] = display_name
+            if entry.get("source") == "shared":
+                entry["source"] = "manual"      # nobody renames a game they don't have
             self._data["games"][basename] = entry
             self._save()
         self.log(f"[Classifier] {basename} renamed -> {display_name}")

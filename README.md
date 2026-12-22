@@ -6,7 +6,7 @@ Nebula is a Windows tray app that notices when you start a game, tells **OBS** t
 over obs-websocket v5, and files the clip into a folder named after the game. You never have
 to remember to press record. It pauses when you go idle and stops when you quit the game.
 
-- Current source version: **4.2.5** (`obsauto/version.py`).
+- Current source version: **4.3.0** (`obsauto/version.py`).
 - Latest download: [releases/latest](https://github.com/theoriginalcheese/nebula/releases/latest).
 - Windows 10 or 11. The window is HTML in a WebView2 control, which Windows 11 and any recent
   Edge already include.
@@ -134,19 +134,32 @@ and `obsauto/mic_policy.py` if yours differs.
 
 ## The window
 
-A nav rail with **Dashboard, Clips, Games, Remote, Macropad and Settings**.
+Page tabs sit along the top of the titlebar: **Session, Clips, Games and Settings**,
+plus an optional **Remote** page. In the "In orbit" style they are a row of icons along the bottom instead,
+so no page is ever offered twice.
 
-- **Dashboard.** A status card reads *Idle — watching*, *Recording*, *Paused*, *Monitoring
+The window has three styles, switched live under Settings: **Full picture**, **Standing
+stones** and **In orbit**. All three show the same data. Each page links to a full page
+(*Search and manage*, *All apps*, *All settings*, *Details*) for everything else.
+
+Each game gets a picture by itself: your own file first, then Steam's files on this PC,
+HoYoverse, osu!, the Steam store, the Microsoft and Nintendo stores, and last the best frame from its clips. Only the game's name or
+Steam id is sent. You only see your own games: ones installed through Steam, ones you have
+played or added, and ones with clips. `obsauto/game_art.py` keeps the results next to the config.
+
+- **Session.** A status card reads *Idle — watching*, *Recording*, *Paused*, *Monitoring
   paused* or *OBS disconnected*. While recording or paused it shows elapsed time, file size
-  and bitrate from OBS. Below it are today's stats (clips, time recorded, auto-culled, idle
-  pauses) and the activity log. **Customise** lets you move, resize (½, ⅔ or full width),
-  remove and re-add those three blocks. The storage forecast sits in the nav panel.
+  and bitrate from OBS. The **OBS view** toggle in the titlebar asks OBS for a real still
+  only while the view is open; no picture means a sentence, never a drawing. Tonight's
+  timeline, stats and the storage forecast are on **Clips**. The activity log and Macropad open from Settings.
 - **Toast.** Nebula's own small capsule that slides in for events, used instead of Windows
   notifications.
 - **Tray icon.** It shows idle, recording or disconnected. **Quit is only in the tray menu**:
   the window's minimise and close buttons both just hide it.
-- **Appearance.** Accent colour, density, corner radius, motion, glass, glow and stars are
-  all under Settings → Appearance.
+- **Appearance.** The background scene (black hole or galaxy), density, corner radius and
+  motion are under Settings → Appearance. `appearance_scene` picks the scene and
+  `appearance_layout` picks picture, stones or orbit; they replace the old accent, glass, glow, stars,
+  chrome and orbit keys.
 - **Macropad** stays empty on purpose. There is no device layer yet, and Nebula doesn't draw
   a device that isn't there.
 

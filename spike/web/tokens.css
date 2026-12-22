@@ -79,6 +79,7 @@
 
   /* --- type --------------------------------------------------- */
   --font-ui: 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif;
+  --font-display: 'Bahnschrift', 'Segoe UI Variable Display', 'Segoe UI', sans-serif;
   --font-mono: 'Cascadia Mono', Consolas, monospace;
   --t-timer-size: 34px;
   --t-timer-weight: 400;
@@ -122,67 +123,96 @@
   --focus-ring-offset: 2px;
   --disabled-a: 0.45;
 
-  /* --- customise (6.8) ---------------------------------------- */
-  --grid-cols: 12;
-  --grid-gap: 16px;
-  --handle-strip-h: 26px;
-  --edit-content-a: 0.55;
-  --grid-overlay-a: 0.1;
-  --drag-rotate: -0.6deg;
-
-  /* --- background (BACKGROUND) -------------------------------- */
-  --ground-stop: 57.99999999999999%;
-  --blob-fade-at: 68.0%;
-  --blob-a-accent: 0.34;
-  --blob-a-deep: 0.3;
-  --blob-a-ember: 0.13;
-  --wisp-a-accent: 0.2;
-  --wisp-a-deep: 0.16;
-  --wisp-a-ember: 0.09;
-  --vignette-from: 46.0%;
-  --vignette-a: 0.45;
-  --star-far-opacity: 0.7;
-
-  /* --- motion (BACKGROUND_MOTION_UNUSED) ----------------------- */
-  /* Quarantined on tk.Canvas: any mutation forced a full-window
-   * composite, measured p50 110ms at 95%% CPU. On a compositor these
-   * are transform/opacity keyframes and never touch the main thread. */
-  --blob-cycle-min: 46s;
-  --blob-cycle-max: 92s;
-  --blob-travel: 9%;
-  --blob-scale-max: 1.14;
-  --star-speed-near: 120s;
-  --star-speed-far: 190s;
-  --spotlight-px: 300px;
-  --spotlight-a: 0.22;
-  --lean-window: 7px;
-  --lean-ms: 900ms;
-
-  /* --- accent presets (F11) ------------------------------------ */
-  /* Six curated hues over one fixed ground. app.js copies the chosen
-   * pair into --accent / --accent-text / --accent-rgb; --ground,
-   * --panel and --card-core are never themable, and --ember is left
-   * alone so a real disconnection still reads as one. */
-  --accent-violet: #8B7CF6;
-  --accent-violet-text: #B9AEF9;
-  --accent-violet-rgb: 139 124 246;
-  --accent-indigo: #6E8BF7;
-  --accent-indigo-text: #A6BAFB;
-  --accent-indigo-rgb: 110 139 247;
-  --accent-cyan: #5AB6E8;
-  --accent-cyan-text: #9AD3F2;
-  --accent-cyan-rgb: 90 182 232;
-  --accent-teal: #4FC7B8;
-  --accent-teal-text: #8FE0D5;
-  --accent-teal-rgb: 79 199 184;
-  --accent-amber: #E9B872;
-  --accent-amber-text: #F2D2A4;
-  --accent-amber-rgb: 233 184 114;
-  --accent-magenta: #D471E0;
-  --accent-magenta-text: #E7A9EE;
-  --accent-magenta-rgb: 212 113 224;
-
   /* --- 7e palette ---------------------------------------------- */
   --palette-top: 14.0vh;
   --palette-w: 560px;
+
+  /* --- scene ---------------------------------------------------- */
+  /* Lists for scene.js, which needs both states at once to ease
+   * between them. The hole's dither ramp, then the galaxy's ground,
+   * arm, edge and core. */
+  --scene-hole-idle: #07050C #120A19 #3D1538 #B8357C #FFC4DE;
+  --scene-hole-rec: #090507 #1D0C12 #5C1C2C #F0646A #FFE3C4;
+  --scene-galaxy-idle: #06050B #7D84FF #FF86BF #FFE9F4;
+  --scene-galaxy-rec: #06050B #B48CFF #FFA27A #FFF1D8;
+}
+
+:root[data-scene="hole"] {
+  --text: #FDEAF2;
+  --text-secondary: #E9C6D6;
+  --text-tertiary: #BB96AB;
+  --text-eyebrow: #BB96AB;
+  --accent: #FF7D8C;
+  --accent-text: #FF7D8C;
+  --accent-rgb: 255 125 140;
+  --hairline-rgb: 253 234 242;
+  --p0: #07050C;
+  --p1: #120A19;
+  --p2: #3D1538;
+  --p3: #B8357C;
+  --p4: #FFC4DE;
+  --ground: #07050C;
+  --ground-rgb: 7 5 12;
+  --raised-rgb: 18 10 25;
+  --card-core-rgb: 18 10 25;
+}
+
+:root[data-scene="hole"][data-rec] {
+  --text: #FFF1E6;
+  --text-secondary: #F1CFBD;
+  --text-tertiary: #C4A091;
+  --text-eyebrow: #C4A091;
+  --accent: #FFB27A;
+  --accent-text: #FFB27A;
+  --accent-rgb: 255 178 122;
+  --hairline-rgb: 255 241 230;
+  --p0: #090507;
+  --p1: #1D0C12;
+  --p2: #5C1C2C;
+  --p3: #F0646A;
+  --p4: #FFE3C4;
+  --ground: #090507;
+  --ground-rgb: 9 5 7;
+  --raised-rgb: 29 12 18;
+  --card-core-rgb: 29 12 18;
+}
+
+:root[data-scene="galaxy"] {
+  --text: #EFEAFF;
+  --text-secondary: #C9C1EC;
+  --text-tertiary: #A099C6;
+  --text-eyebrow: #A099C6;
+  --accent: #FF8FB3;
+  --accent-text: #FF8FB3;
+  --accent-rgb: 255 143 179;
+  --hairline-rgb: 239 234 255;
+  --p0: #06050B;
+  --p1: #12142C;
+  --p2: #2C2F6E;
+  --p3: #7D84FF;
+  --p4: #FFE9F4;
+  --ground: #06050B;
+  --ground-rgb: 6 5 11;
+  --raised-rgb: 18 20 44;
+  --card-core-rgb: 18 20 44;
+}
+
+:root[data-scene="galaxy"][data-rec] {
+  --text: #FFF3E2;
+  --text-secondary: #ECD3BD;
+  --text-tertiary: #BBA58F;
+  --text-eyebrow: #BBA58F;
+  --accent: #FFC08A;
+  --accent-text: #FFC08A;
+  --accent-rgb: 255 192 138;
+  --hairline-rgb: 255 243 226;
+  --p0: #06050B;
+  --p1: #14152E;
+  --p2: #33336E;
+  --p3: #FFA27A;
+  --p4: #FFF1D8;
+  --ground: #06050B;
+  --ground-rgb: 6 5 11;
+  --raised-rgb: 20 21 46;
+  --card-core-rgb: 20 21 46;
 }

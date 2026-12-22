@@ -173,6 +173,7 @@ def main():
     # family names at 31 chars and cannot see optical sizes. A webview asks for
     # the family by name and lets the OS pick the optical size itself.
     add("  --font-ui: '%s', 'Segoe UI', system-ui, sans-serif;" % dv.FONT_UI)
+    add("  --font-display: '%s', 'Segoe UI Variable Display', 'Segoe UI', sans-serif;" % dv.FONT_DISPLAY)
     add("  --font-mono: '%s', Consolas, monospace;" % dv.FONT_MONO)
     for role, spec in dv.TYPE.items():
         r = role.replace("_", "-")
@@ -202,56 +203,6 @@ def main():
     add("  --disabled-a: %s;" % dv.DISABLED_OPACITY)
 
     add("")
-    add("  /* --- customise (6.8) ---------------------------------------- */")
-    add("  --grid-cols: %d;" % dv.GRID_COLS)
-    add("  --grid-gap: %dpx;" % dv.GRID_GAP)
-    add("  --handle-strip-h: %dpx;" % dv.HANDLE_STRIP_H)
-    add("  --edit-content-a: %s;" % dv.EDIT_CONTENT_OPACITY)
-    add("  --grid-overlay-a: %s;" % dv.GRID_OVERLAY_ALPHA)
-    add("  --drag-rotate: %sdeg;" % dv.DRAG_ROTATE_DEG)
-
-    add("")
-    add("  /* --- background (BACKGROUND) -------------------------------- */")
-    bg = dv.BACKGROUND
-    add("  --ground-stop: %s%%;" % (bg["ground_stop"] * 100))
-    add("  --blob-fade-at: %s%%;" % (bg["blob_fade_at"] * 100))
-    for k, v in bg["blob_alpha"].items():
-        add("  --blob-a-%s: %s;" % (k, v))
-    for k, v in bg["wisp_alpha"].items():
-        add("  --wisp-a-%s: %s;" % (k, v))
-    add("  --vignette-from: %s%%;" % (bg["vignette"]["transparent_to"] * 100))
-    add("  --vignette-a: %s;" % bg["vignette"]["black_alpha"])
-    add("  --star-far-opacity: %s;" % bg["star_far_opacity"])
-
-    add("")
-    add("  /* --- motion (BACKGROUND_MOTION_UNUSED) ----------------------- */")
-    add("  /* Quarantined on tk.Canvas: any mutation forced a full-window")
-    add("   * composite, measured p50 110ms at 95%% CPU. On a compositor these")
-    add("   * are transform/opacity keyframes and never touch the main thread. */")
-    m = dv.BACKGROUND_MOTION_UNUSED
-    add("  --blob-cycle-min: %ss;" % m["blob_cycle_s"][0])
-    add("  --blob-cycle-max: %ss;" % m["blob_cycle_s"][1])
-    add("  --blob-travel: %s%%;" % m["blob_travel_pct"])
-    add("  --blob-scale-max: %s;" % m["blob_scale"][1])
-    add("  --star-speed-near: %ss;" % m["star_speed_near_s"][0])
-    add("  --star-speed-far: %ss;" % m["star_speed_far_s"][0])
-    add("  --spotlight-px: %dpx;" % m["pointer_spotlight_px"])
-    add("  --spotlight-a: %s;" % m["pointer_spotlight_alpha"])
-    add("  --lean-window: %dpx;" % m["pointer_lean_window_px"])
-    add("  --lean-ms: %dms;" % m["pointer_lean_ms"])
-
-    add("")
-    add("  /* --- accent presets (F11) ------------------------------------ */")
-    add("  /* Six curated hues over one fixed ground. app.js copies the chosen")
-    add("   * pair into --accent / --accent-text / --accent-rgb; --ground,")
-    add("   * --panel and --card-core are never themable, and --ember is left")
-    add("   * alone so a real disconnection still reads as one. */")
-    for name, (accent, accent_text) in dv.ACCENTS.items():
-        add("  --accent-%s: %s;" % (name, accent))
-        add("  --accent-%s-text: %s;" % (name, accent_text))
-        add("  --accent-%s-rgb: %s;" % (name, rgb_triplet(accent)))
-
-    add("")
     add("  /* --- 7e palette ---------------------------------------------- */")
     # vh, not %. A percentage padding resolves against the containing block's
     # WIDTH even when it is padding-top, which put the palette ~100px lower
@@ -259,7 +210,39 @@ def main():
     add("  --palette-top: %svh;" % round(dv.PALETTE_TOP_FRACTION * 100, 2))
     add("  --palette-w: %dpx;" % dv.PALETTE_W)
 
+
+    add("")
+    add("  /* --- scene ---------------------------------------------------- */")
+    add("  /* Lists for scene.js, which needs both states at once to ease")
+    add("   * between them. The hole's dither ramp, then the galaxy's ground,")
+    add("   * arm, edge and core. */")
+    for scene, states in dv.SCENES.items():
+        for state, c in states.items():
+            stops = (c["ramp"][0],) + c["glyphs"] if "glyphs" in c else c["ramp"]
+            add("  --scene-%s-%s: %s;" % (scene, state, " ".join(stops)))
     add("}")
+
+    # Only the main window sets data-scene, so the toast, overlay and dial pages
+    # that share this file keep the v3 palette. The semantic names are remapped
+    # here rather than in app.css: one table, and every existing rule follows.
+    for scene, states in dv.SCENES.items():
+        for state, c in states.items():
+            add("")
+            add(':root[data-scene="%s"]%s {' % (scene, "[data-rec]" if state == "rec" else ""))
+            for name, key in (("text", "ink"), ("text-secondary", "ink2"),
+                              ("text-tertiary", "mute"), ("text-eyebrow", "mute"),
+                              ("accent", "acc"), ("accent-text", "acc")):
+                add("  --%s: %s;" % (name, c[key]))
+            add("  --accent-rgb: %s;" % rgb_triplet(c["acc"]))
+            add("  --hairline-rgb: %s;" % rgb_triplet(c["ink"]))
+            for i, value in enumerate(c["ramp"]):
+                add("  --p%d: %s;" % (i, value))
+            add("  --ground: %s;" % c["ramp"][0])
+            add("  --ground-rgb: %s;" % rgb_triplet(c["ramp"][0]))
+            # Pop-ups (palette, update prompt) lift one step off the scene.
+            add("  --raised-rgb: %s;" % rgb_triplet(c["ramp"][1]))
+            add("  --card-core-rgb: %s;" % rgb_triplet(c["ramp"][1]))
+            add("}")
 
     text = "\n".join(L) + "\n"
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
@@ -270,8 +253,8 @@ def main():
     write_mark_png()
 
     # The counts that matter for the spike write-up.
-    print("  %d colours, %d type roles, %d card kinds, %d motion values"
-          % (len(dv.COLORS), len(dv.TYPE), len(dv.CARD_LAYERS), len(m)))
+    print("  %d colours, %d type roles, %d card kinds, %d scenes"
+          % (len(dv.COLORS), len(dv.TYPE), len(dv.CARD_LAYERS), len(dv.SCENES)))
 
 
 if __name__ == "__main__":

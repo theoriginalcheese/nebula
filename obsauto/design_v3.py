@@ -297,7 +297,7 @@ HERO_PAD = 22
 
 HERO_STATES = {
     "recording":   {"eyebrow": "Recording",      "tint": ACCENT, "actions": ("Stop recording", "Pause", "Mark clip")},
-    "watching":    {"eyebrow": "Idle - watching", "tint": None,   "actions": ("Record anyway", "Pause monitoring")},
+    "watching":    {"eyebrow": "Idle - watching", "tint": None,   "actions": ("Record anyway",)},
     "paused":      {"eyebrow": "Paused",          "tint": ACCENT, "actions": ("Resume", "Stop & save")},
     "disconnected": {"eyebrow": "OBS disconnected", "tint": EMBER, "actions": ("Retry now", "Connection settings")},
 }
@@ -563,20 +563,36 @@ RADIUS_DEFAULT = "soft"
 # The three motion levels the background can run at. "off" pays for itself on
 # a GPU that is also encoding, which is the same argument that retired the
 # per-frame canvas timer in v3 - handed to the user instead of decided for them.
-MOTION_MODES = ("aurora", "subtle", "off")
-MOTION_DEFAULT = "aurora"
+MOTION_MODES = ("full", "subtle", "off")
+MOTION_DEFAULT = "full"
 
-# Extra appearance knobs (WebView). Values are menu keys; CSS/JS map them.
-GLASS_MODES = ("clearer", "frosted", "solid")
-GLASS_DEFAULT = "frosted"
-GLOW_MODES = ("soft", "vivid", "neon")
-GLOW_DEFAULT = "vivid"
-STAR_MODES = {"sparse": 0.45, "default": 1.0, "dense": 1.75}
-STAR_DEFAULT = "default"
-CHROME_MODES = ("matte", "satin", "chrome")
-CHROME_DEFAULT = "satin"
-ORBIT_MODES = ("off", "slow", "pulse")
-ORBIT_DEFAULT = "slow"
+# ---------------------------------------------------------------------------
+# The live scene behind the window (design/window-scene/SPEC.md)
+# ---------------------------------------------------------------------------
+# Text inks and scene colours, per scene and per state. Not in COLORS: that is
+# BUILD-SPEC's table, and test_design_v3 asserts the two match exactly.
+# ``ramp`` is the hole's five dither levels, darkest first. ``glyphs`` are the
+# galaxy's arm, edge and core hues.
+SCENES = {
+    "hole": {
+        "idle": {"ink": "#FDEAF2", "ink2": "#E9C6D6", "mute": "#BB96AB", "acc": "#FF7D8C",
+                 "ramp": ("#07050C", "#120A19", "#3D1538", "#B8357C", "#FFC4DE")},
+        "rec": {"ink": "#FFF1E6", "ink2": "#F1CFBD", "mute": "#C4A091", "acc": "#FFB27A",
+                "ramp": ("#090507", "#1D0C12", "#5C1C2C", "#F0646A", "#FFE3C4")},
+    },
+    "galaxy": {
+        "idle": {"ink": "#EFEAFF", "ink2": "#C9C1EC", "mute": "#A099C6", "acc": "#FF8FB3",
+                 "ramp": ("#06050B", "#12142C", "#2C2F6E", "#7D84FF", "#FFE9F4"),
+                 "glyphs": ("#7D84FF", "#FF86BF", "#FFE9F4")},
+        "rec": {"ink": "#FFF3E2", "ink2": "#ECD3BD", "mute": "#BBA58F", "acc": "#FFC08A",
+                "ramp": ("#06050B", "#14152E", "#33336E", "#FFA27A", "#FFF1D8"),
+                "glyphs": ("#B48CFF", "#FFA27A", "#FFF1D8")},
+    },
+}
+SCENE_DEFAULT = "hole"
+LAYOUTS = ("picture", "stones", "orbit")
+LAYOUT_DEFAULT = "picture"
+FONT_DISPLAY = "Bahnschrift"
 
 # ---------------------------------------------------------------------------
 # Session ribbon (7b) and storage forecast (7c)

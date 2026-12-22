@@ -174,6 +174,9 @@ def test_toast_sleeps_when_hidden():
         created.append(win)
         return win
 
+    # Building the real class closes every other Nebula's pop-ups, which makes
+    # a Nebula that is running for real quit.
+    nw_mod.reclaim_orphan_windows = lambda *a, **k: []
     old = nw_mod.webview.create_window
     nw_mod.webview.create_window = fake_create
     try:
@@ -210,15 +213,35 @@ def test_toast_sleeps_when_hidden():
 def test_css_quiet_and_no_dust_will_change():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     css = open(os.path.join(root, "spike", "web", "app.css"), encoding="utf-8").read()
-    check("quiet pauses aurora", ".quiet .aurora-sheet" in css)
-    check("quiet does not hide chrome", ".quiet .tray" not in css)
+    check("quiet does not hide chrome (app.css)", ".quiet .tray" not in css)
+    window_css = open(os.path.join(root, "spike", "web", "window.css"), encoding="utf-8").read()
+    check("quiet does not hide chrome (window.css)", ".quiet .tray" not in window_css)
     toast = open(os.path.join(root, "spike", "web", "toast.css"), encoding="utf-8").read()
     # Dust must not pin compositor tiles for the page lifetime.
     dust_block = toast.split(".toast-dust span")[1].split("}")[0]
     check("toast dust has no will-change", "will-change" not in dust_block, dust_block)
+
+
+def test_scene_state_and_boot():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    session = open(os.path.join(root, "spike", "web", "session.js"), encoding="utf-8").read()
     js = open(os.path.join(root, "spike", "web", "app.js"), encoding="utf-8").read()
-    check("stars baked to bitmap not box-shadow", "bakeStarLayer" in js and "boxShadow" not in js.split("function buildBackdrop")[1].split("function ensureSpots")[0])
-    check("asleep drops backdrop GPU tiles", "function holdBackdropGpu" in js)
+    scene = open(os.path.join(root, "spike", "web", "scene.js"), encoding="utf-8").read()
+
+    # syncScene: asleep is off; quiet, moving or reduced motion hold the frame.
+    fn = session.split("function syncScene()")[1].split("NebScene.setMode(mode)")[0]
+    check("asleep turns the scene off", 'root.contains("asleep")' in fn and 'mode = "off"' in fn)
+    check("quiet, moving or reduced motion hold the frame",
+          'root.contains("quiet") || root.contains("moving") || reducedMotion.matches' in fn
+          and 'mode = "still"' in fn)
+
+    # Every state switch re-syncs the scene.
+    for name in ("setAwake", "setQuiet", "setMoving"):
+        body = js.split("function %s(on) {" % name)[1].split("\n}")[0]
+        check("%s calls syncScene" % name, "syncScene()" in body)
+
+    # Off must give the GPU memory back.
+    check("off shrinks the canvas to 1x1", "canvas.width = canvas.height = 1;" in scene)
     check("boot load is not awaited", "if (!bootAsleep) load();" in js)
     check("load is single-flight", "let loadPromise = null;" in js)
 
@@ -232,6 +255,7 @@ if __name__ == "__main__":
     test_want_high_performance()
     test_toast_sleeps_when_hidden()
     test_css_quiet_and_no_dust_will_change()
+    test_scene_state_and_boot()
     print("\n%d passed, %d failed" % (len(PASS), len(FAIL)))
     if FAIL:
         print("FAILED:", ", ".join(FAIL))

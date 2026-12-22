@@ -1,5 +1,7 @@
 # Code audit pass — customise mode (`Nebula Code Audit.dc.html`)
 
+> **History.** Customise mode and `tests/test_v4_drag.js` were removed in the December 2026 window redesign, so this file is history.
+
 The Claude Design document audited `spike/web` at **863efe18** and listed fifteen
 fixes in four groups. All fifteen are done. This file is the record: what was
 built, what the audit got wrong, and what was deliberately not built.

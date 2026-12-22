@@ -118,6 +118,7 @@ path named here that doesn't exist).
 | `obsauto/obs_client.py` | `OBSClient`, `OBSError` | Minimal obs-websocket **v5** client |
 | `obsauto/classifier.py` | `Classifier`, `merge_classifications()` | Game vs non-game classification (Steam-aware hybrid); `peek()` = cache-only variant |
 | `obsauto/steam_scanner.py` | `build_steam_game_index()` | Scan Steam libraries, parse VDF, classify AppIDs |
+| `obsauto/game_art.py` | `find()`, `cached()`, `needs_retry()` | A picture for each game: own file, Steam, HoYoverse, official sites and stores, then a clip frame |
 | `obsauto/clip_catalog.py` | `ClipCatalog`, `ClipCatalog.ensure_local()` | On-demand NAS clip index + re-evictable cache; `_prune_cache()` caps it (`clip_cache_max_gb`, default 50 GB) |
 | `obsauto/gamesync.py` | `GameSync`, `NasGameSync`, `MultiGameSync` | Game-list sync - GitHub contents API and/or NAS hub; pull on start, push on change, merge-never-clobber, fails soft |
 | `obsauto/offload.py` | `Offloader` | NAS recording offload - copy → SHA-256 verify → (move mode) delete local; persisted queue, retries |

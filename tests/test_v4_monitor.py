@@ -110,6 +110,9 @@ class FakeMonitor:
     def stop(self):
         self._running = False
 
+    def note_manual_stop(self, basename=None, display_name=None):
+        pass
+
 
 def make_host(obs=None, monitor=None):
     host = NebulaHost(dict(CFG))

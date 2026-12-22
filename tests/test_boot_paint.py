@@ -39,14 +39,6 @@ def main():
         "window.pywebview && window.pywebview.api && (resolve(), true)" not in src,
     )
     check(
-        "add-module tile tolerates a missing dashboard",
-        "if (!tile || !dashMeta) return;" in src,
-    )
-    check(
-        "null config does not read .dashboard",
-        "const dash = (cfg && cfg.dashboard) || DASH_FALLBACK;" in src,
-    )
-    check(
         "showPane throw cannot skip the poll",
         "try { showPane(bootPane); } catch (e) { fail(\"data\", e); }" in src
         and src.find("setTimeout(pollLoop, 400)") > src.find("try { showPane(bootPane); }"),
@@ -58,6 +50,12 @@ def main():
     check(
         "boot retries config until it lands",
         "if (!bootCfg)" in src and "await ensureBoot()" in src,
+    )
+    start = src.find("try { startSession(); } catch (e) { fail(\"scene\", e); }")
+    ready = src.find("await ready()")
+    check(
+        "init starts the scene in a try before ready()",
+        start > -1 and ready > start,
     )
 
     print("\n%d passed, %d failed" % (len(PASS), len(FAIL)))
