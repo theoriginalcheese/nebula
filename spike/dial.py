@@ -148,11 +148,13 @@ def status_word(hero_state):
     return "Idle"
 
 
-def pause_label(output_paused):
-    """Middle row. Resume only when OBS says outputPaused."""
-    if output_paused:
+def pause_label(hero_state):
+    """Row 1. Pause or Resume a recording; with nothing recording, start one."""
+    if hero_state == "paused":
         return "Resume recording"
-    return "Pause recording"
+    if hero_state == "recording":
+        return "Pause recording"
+    return "Start recording"
 
 
 RECORD_ROW = next(i for i, (action, _label) in enumerate(ROWS) if action == "record")

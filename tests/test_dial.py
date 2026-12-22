@@ -63,8 +63,10 @@ def test_words():
     check("offline word", status_word("disconnected") == "Offline")
     check("monitoring pause is idle, not Paused",
           status_word("monitoring_paused") == "Idle")
-    check("pause label", pause_label(False) == "Pause recording")
-    check("resume label", pause_label(True) == "Resume recording")
+    check("pause label", pause_label("recording") == "Pause recording")
+    check("resume label", pause_label("paused") == "Resume recording")
+    for state in ("idle", "monitoring_paused", "disconnected"):
+        check("start label when %s" % state, pause_label(state) == "Start recording")
 
 
 def test_pose():
@@ -710,6 +712,29 @@ def test_activate_still_closes():
     check("and the menu still closes", closed == [4], closed)
 
 
+def test_pause_row_starts_a_recording_when_nothing_records():
+    from spike.host import NebulaHost
+
+    class Host:
+        def __init__(self, state):
+            self.state, self.ran = state, []
+
+        def hero_state(self):
+            return self.state
+
+        def _toggle_pause(self):
+            self.ran.append("pause")
+
+        def _dial_record(self):
+            self.ran.append("start")
+
+    for state, want in (("recording", "pause"), ("paused", "pause"),
+                        ("idle", "start"), ("monitoring_paused", "start")):
+        host = Host(state)
+        NebulaHost._dial_run(host, 1)
+        check("row 1 when %s runs %s" % (state, want), host.ran == [want], host.ran)
+
+
 def test_zero_does_not_run_until_the_menu_is_visible():
     seen = {"on": False}
     knob = DialKnob(on_log=lambda _msg: None, visible=lambda: seen["on"])
@@ -984,6 +1009,7 @@ def main():
     test_dead_toast_releases_the_corner()
     test_close_beats_a_late_reveal()
     test_activate_still_closes()
+    test_pause_row_starts_a_recording_when_nothing_records()
     test_zero_does_not_run_until_the_menu_is_visible()
     test_opaque_menu_accepts_zero_without_the_bridge()
     test_stalled_open_shows_the_menu()

@@ -2186,7 +2186,8 @@ class NebulaHost:
         armed = getattr(self._dial, "_armed", None) == DELETE_ROW
         return {
             "status": status_word(state),
-            "pauseLabel": pause_label(state == "paused"),
+            "pauseLabel": pause_label(state),
+            "pauseStarts": state not in ("recording", "paused"),
             "recordLabel": record_label(state),
             "deleteLabel": DELETE_CONFIRM if armed else ROW_LABELS[DELETE_ROW],
             "deleteArmed": armed,
@@ -2352,7 +2353,11 @@ class NebulaHost:
         if action == "show":
             self.show()
         elif action == "pause":
-            self._toggle_pause()
+            # The row reads "Start recording" while nothing is recording.
+            if self.hero_state() in ("recording", "paused"):
+                self._toggle_pause()
+            else:
+                self._dial_record()
         elif action == "stop":
             self._transport("stop")
         elif action == "record":

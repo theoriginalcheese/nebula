@@ -215,3 +215,8 @@ html, body {
 html.asleep .dot {
   animation-play-state: paused;
 }
+
+/* Row 1 starts a recording while nothing is recording. */
+.i-start,
+.row.is-start .i-pause { display: none; }
+.row.is-start .i-start { display: inline; }

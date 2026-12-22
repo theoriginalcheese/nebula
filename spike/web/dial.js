@@ -102,9 +102,12 @@ function setStatus(text) {
   $("statusWord").textContent = text || "";
 }
 
-function setPauseLabel(text) {
-  const label = document.querySelector('[data-i="1"] .label');
+function setPauseLabel(text, starts) {
+  const row = document.querySelector('[data-i="1"]');
+  if (!row) return;
+  const label = row.querySelector(".label");
   if (label) label.textContent = text || "Pause recording";
+  row.classList.toggle("is-start", !!starts);   // swaps the bars for a dot
 }
 
 function setRecordLabel(text) {
@@ -140,7 +143,7 @@ function highlight(index, instant) {
 
 function applyChrome(payload) {
   setStatus(payload.status);
-  setPauseLabel(payload.pauseLabel);
+  setPauseLabel(payload.pauseLabel, payload.pauseStarts);
   setRecordLabel(payload.recordLabel);
   setDeleteLabel(payload.deleteLabel, payload.deleteArmed);
   highlight(payload.index || 0, true);
@@ -190,7 +193,7 @@ window.dialHighlight = dialHighlight;
 function dialStatus(payload) {
   if (!payload) return;
   setStatus(payload.status);
-  setPauseLabel(payload.pauseLabel);
+  setPauseLabel(payload.pauseLabel, payload.pauseStarts);
   setRecordLabel(payload.recordLabel);
   setDeleteLabel(payload.deleteLabel, payload.deleteArmed);
 }
@@ -201,7 +204,8 @@ function dialPreview(mode) {
   const paused = mode === "row1";
   applyChrome({
     status: paused ? "Paused" : "Idle",
-    pauseLabel: paused ? "Resume recording" : "Pause recording",
+    pauseLabel: paused ? "Resume recording" : "Start recording",
+    pauseStarts: !paused,
     index: mode === "row1" ? 1 : mode === "row2" ? 2 : 0,
   });
   holdBackground("trail");
