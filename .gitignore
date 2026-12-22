@@ -94,3 +94,5 @@ sort_recovered_state.json
 .cursor/handoff/ledger.jsonl
 # OBS idle page copied next to Nebula at runtime (obsauto/idle_scene.py)
 /obs/
+# Game pictures Nebula downloads (obsauto/game_art.py)
+/game_art/
