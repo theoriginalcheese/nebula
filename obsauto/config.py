@@ -27,6 +27,10 @@ DEFAULTS = {
     # both = a full clip and the buffer.
     "default_capture_mode": "record",
     "idle_timeout_seconds": 90,
+    # OBS idle scene (obsauto/idle_scene.py): while nothing is recorded OBS
+    # shows the paper town; it switches back before any recording starts.
+    "idle_scene_enabled": True,
+    "idle_scene_name": "Nebula Idle",
     "poll_interval_seconds": 1,
     # Clips shorter than this get auto-deleted right after they finish -
     # catches junk from a game window that briefly flickered rather than an

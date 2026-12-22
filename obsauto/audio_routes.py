@@ -556,6 +556,13 @@ def enforce(obs, playing=None, required_exes=(), record_status=None):
 
 
 def _program_scene(obs):
+    # The recording scene, not the idle picture (see obsauto/idle_scene.py).
+    getter = getattr(obs, "get_current_program_scene", None)
+    if callable(getter):
+        try:
+            return getter() or ""
+        except Exception:
+            return ""
     try:
         got = obs.call("GetCurrentProgramScene") or {}
     except Exception:

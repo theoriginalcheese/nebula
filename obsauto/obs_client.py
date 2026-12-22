@@ -52,6 +52,13 @@ class OBSClient:
         # Called as on_event(event_type, data) from the receive thread for every
         # OBS event. Set by whoever cares; nothing here interprets them.
         self.on_event = None
+        # Idle scene (obsauto/idle_scene.py). While OBS shows the idle scene,
+        # get_current_program_scene() answers with the scene recordings use,
+        # so sources Nebula adds land where they are recorded, not on the
+        # idle picture. before_start_record switches back before StartRecord.
+        self.idle_scene_name = None
+        self.record_scene_name = None
+        self.before_start_record = None
 
     def log(self, msg):
         self.on_log(msg)
@@ -229,7 +236,19 @@ class OBSClient:
 
     # ---- convenience wrappers ----
     def start_record(self):
-        self.call("StartRecord")
+        hook = self.before_start_record
+        lock = getattr(getattr(hook, "__self__", None), "_lock", None)
+        if lock is None:
+            lock = threading.RLock()
+        # Held across the switch and StartRecord, so the monitor cannot put
+        # the idle scene back up in between.
+        with lock:
+            if hook is not None:
+                try:
+                    hook()
+                except Exception as exc:  # never block a recording on it
+                    self.log("[OBS] Idle scene switch before start failed: %s" % exc)
+            self.call("StartRecord")
 
     def request_clean_exit(self, reason, support_url, timeout=5):
         """Ask the shutdown-plugin (norihiro) to quit OBS cleanly.
@@ -340,9 +359,19 @@ class OBSClient:
         """Canvas size + fps from GetVideoSettings."""
         return self.call("GetVideoSettings")
 
-    def get_current_program_scene(self):
+    def get_program_scene_raw(self):
+        """The scene OBS is showing right now, idle scene included."""
         data = self.call("GetCurrentProgramScene")
         return data.get("currentProgramSceneName") or data.get("sceneName") or ""
+
+    def get_current_program_scene(self):
+        """The scene recordings use. Same as OBS's own answer, except while
+        the idle scene is up: then the scene Nebula will switch back to."""
+        scene = self.get_program_scene_raw()
+        if (self.idle_scene_name and scene == self.idle_scene_name
+                and self.record_scene_name):
+            return self.record_scene_name
+        return scene
 
     def get_source_screenshot(
         self,

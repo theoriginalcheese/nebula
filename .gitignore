@@ -92,3 +92,5 @@ sort_recovered_state.json
 # Agent usage/verdict logs (per machine, written by hooks and tools/delegate.py)
 .cursor/handoff/token-ledger.jsonl
 .cursor/handoff/ledger.jsonl
+# OBS idle page copied next to Nebula at runtime (obsauto/idle_scene.py)
+/obs/

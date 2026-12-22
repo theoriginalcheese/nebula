@@ -611,6 +611,9 @@ class Monitor:
         self.obs = obs_client
         self.classifier = classifier
         self.config = config
+        from .idle_scene import GapTown, IdleScene
+        self._idle_scene = IdleScene(obs_client, config, self.log)
+        self._gap_town = GapTown(obs_client, config, self.log)
         self.offloader = offloader  # optional NAS offloader; None = feature off
         self.on_log = on_log or (lambda msg: None)
         self.on_state = on_state or (lambda **kwargs: None)  # game, folder, idle
@@ -743,6 +746,18 @@ class Monitor:
             self._auto_pause_reason = None
             self.clear_hold_off()
             self.clear_reopen_cooldown()
+            # Don't leave OBS on the idle picture when Nebula stops watching:
+            # a Record pressed in OBS itself would film the paper town.
+            if self.obs.connected:
+                # Nor the town over a game nobody is watching for any more.
+                try:
+                    self._gap_town.hide()
+                except Exception as exc:
+                    self.log("[Idle scene] Couldn't hide the town: %s" % exc)
+                try:
+                    self._idle_scene.to_record()
+                except Exception as exc:
+                    self.log("[Idle scene] Couldn't leave the idle scene: %s" % exc)
         self.log("[Monitor] Stopped.")
 
     def clear_reopen_cooldown(self):
@@ -1854,6 +1869,10 @@ class Monitor:
         except Exception as e:
             self.log(f"[OBS] Live retarget capture failed: {e}")
         try:
+            self._gap_town.hide()
+        except Exception as exc:
+            self.log("[Idle scene] Couldn't hide the town: %s" % exc)
+        try:
             self.obs.set_record_directory(folder)
         except OBSError as e:
             self.log(f"[OBS] Live retarget directory failed: {e}")
@@ -2026,6 +2045,15 @@ class Monitor:
             _, _, display_name, folder = target
             os.makedirs(folder, exist_ok=True)
             exe = os.path.basename(target[1] or "").lower()
+
+            try:
+                self._gap_town.hide()
+            except Exception as exc:
+                self.log("[Idle scene] Couldn't hide the town: %s" % exc)
+            try:
+                self._idle_scene.to_record()
+            except Exception as exc:
+                self.log("[Idle scene] Couldn't leave the idle scene: %s" % exc)
 
             if mode == "buffer":
                 self._recording_started_at = None
@@ -2332,6 +2360,8 @@ class Monitor:
             # a recording that was still running, or — if the game had
             # closed — leave OBS recording with nothing tracking it.
             self._layout_applied = False
+            self._idle_scene.reset()
+            self._gap_town.reset()
             self.on_connection_change(False)
             self.log("[OBS] Connection lost - will keep trying to reconnect.")
 
@@ -2361,6 +2391,7 @@ class Monitor:
                     time.sleep(self.config["poll_interval_seconds"])
                     continue
 
+                record_status = {}
                 target = self._recording_target
                 set_gamepad_counts(target is not None
                                    and emulators.is_emulator(target[1]))
@@ -2379,6 +2410,9 @@ class Monitor:
                     self._discord_call_open = False
                 if obs_ready:
                     self._adopt_tick()
+                    # Before the layout pass: it adds sources to the recording
+                    # scene, which ensure() learns if OBS opened on idle.
+                    self._idle_scene.ensure()
                     if not self._layout_applied:
                         try:
                             self._layout_applied = apply_obs_layout(
@@ -2389,6 +2423,11 @@ class Monitor:
                         record_status = self.obs.get_record_status() or {}
                     except OBSError:
                         record_status = {}
+                    self._gap_town.tick(
+                        recording=(self._recording_target is not None
+                                   and bool(record_status.get("outputActive"))),
+                        game_gone=not game_still_running,
+                        in_call=self._discord_call_open)
                     self._enforce_mic_policy(call_state, record_status)
                     self._follow_recorded_game()
                     self._enforce_audio_routes(record_status)
@@ -2457,6 +2496,12 @@ class Monitor:
                     game_still_running=game_still_running,
                     is_idle=is_idle,
                 )
+                if obs_ready:
+                    self._idle_scene.tick(
+                        target is None
+                        and self._recording_target is None
+                        and self._pending_target in (_UNSET, None)
+                        and not record_status.get("outputActive"))
 
                 self._refresh_hold_off()
                 self._refresh_choice()
