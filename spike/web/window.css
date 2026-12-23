@@ -11,6 +11,11 @@
   --dither: repeating-conic-gradient(var(--p3) 0 25%, transparent 0 50%) 0 0 / 4px 4px;
 }
 
+/* The older pages are written at one size, and grow and shrink with the window.
+   The live styles do the same for themselves in look-core.js. */
+:root { --ui-k: 1; }
+.chrome, .setup, .palette-backdrop, .update-prompt, .listbox-panel { zoom: var(--ui-k); }
+
 .tray, .core { position: relative; width: 100%; height: 100%; }
 .core { overflow: hidden; isolation: isolate; background: var(--p0); }
 
@@ -195,7 +200,7 @@
 /* It stands up out of the disc like a page in a pop-up book, under the hole,
    so both stay in sight. */
 .view {
-  --view-w: min(48vw, calc((100vh - var(--hole-y) - var(--hole-r) * 1.6 - 88px) * 16 / 9));
+  --view-w: min(calc(48vw / var(--ui-k)), calc((100vh / var(--ui-k) - var(--hole-y) - var(--hole-r) * 1.6 - 88px) * 16 / 9));
   position: absolute; right: var(--edge); bottom: 24px;
   width: var(--view-w);
   perspective: 1100px;

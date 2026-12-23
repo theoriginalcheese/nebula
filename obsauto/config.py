@@ -1,5 +1,6 @@
 import json
 import os
+import threading
 
 from . import design_v3
 from .app_log import log_to_file
@@ -191,6 +192,9 @@ DEFAULTS = {
 }
 
 
+_save_lock = threading.Lock()
+
+
 def load_config():
     config = dict(DEFAULTS)
     if os.path.exists(CONFIG_FILE):
@@ -220,7 +224,9 @@ def load_config():
 def save_config(config):
     # Write-then-replace: a crash mid-save must not truncate config.json
     # (which load_config would then treat as corrupt -> all settings reset).
-    tmp = CONFIG_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(config, f, indent=2, sort_keys=True)
-    os.replace(tmp, CONFIG_FILE)
+    # One at a time: every caller's thread shares the same temporary file.
+    with _save_lock:
+        tmp = CONFIG_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(config, f, indent=2, sort_keys=True)
+        os.replace(tmp, CONFIG_FILE)

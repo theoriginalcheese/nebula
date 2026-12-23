@@ -110,7 +110,7 @@ def hairline(bg=PANEL, alpha=None):
 
 WIDTH, HEIGHT = 1280, 808          # core
 TRAY_INSET = 6                     # the core sits in a 6px tray
-MIN_WIDTH, MIN_HEIGHT = 1080, 700
+MIN_WIDTH, MIN_HEIGHT = 900, 560
 
 # Radii. "Nesting rule: inner = outer - padding."
 RADIUS_TRAY = 28

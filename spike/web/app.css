@@ -43,6 +43,7 @@ html, body {
   z-index: 10000;
   pointer-events: none;
 }
+.is-full .resize-edges { display: none; }
 .resize-edge {
   position: absolute;
   pointer-events: auto;
@@ -323,7 +324,7 @@ html, body {
 .listbox-panel {
   position: fixed;
   z-index: 30;
-  max-height: min(280px, 40vh);
+  max-height: min(280px, calc(40vh / var(--ui-k, 1)));
   overflow-y: auto;
   padding: 6px;
   border-radius: var(--panel-core-r);
@@ -473,7 +474,7 @@ button.grow-row { cursor: pointer; }
   /* vh, not %. Percentage padding - padding-TOP included - resolves against the
      containing block's WIDTH, so the spec's "22% top offset" was landing at
      0.22 x 1280 = ~281px instead of 0.22 x 808 = ~178px. See design_v3.py. */
-  padding-top: var(--palette-top);
+  padding-top: calc(var(--palette-top) / var(--ui-k, 1));
   background: rgb(0 0 0 / .55);  /* lint-allow: palette scrim is literal black at PALETTE_BACKDROP_ALPHA */
   opacity: 0;
   transition: opacity var(--pane-change-ms) var(--ease);

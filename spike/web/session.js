@@ -13,19 +13,30 @@ function startSession() {
   paintIcons(document);
   NebScene.mount($("scene"));
   if (window.Look) Look.mount();
-  placeOnScene();
-  addEventListener("resize", placeOnScene);
+  const fit = () => {
+    document.documentElement.style.setProperty("--ui-k", uiScale().toFixed(4));
+    placeOnScene();
+  };
+  fit();
+  addEventListener("resize", fit);
   reducedMotion.addEventListener("change", syncScene);
   syncScene();
+}
+
+/* How much bigger than designed the window is. 1 near the usual size, so its
+   text stays exactly as drawn. */
+function uiScale() {
+  const k = Math.min(innerWidth / 1280, innerHeight / 808);
+  return Math.abs(k - 1) < 0.02 ? 1 : k;
 }
 
 /* The hole's position, for CSS. The orbit menu and the OBS view are placed from
    these, so they stay on the hole at any window size. */
 function placeOnScene() {
-  const at = NebScene.place(), style = document.documentElement.style;
-  style.setProperty("--hole-x", at.x.toFixed(1) + "px");
-  style.setProperty("--hole-y", at.y.toFixed(1) + "px");
-  style.setProperty("--hole-r", at.r.toFixed(1) + "px");
+  const at = NebScene.place(), style = document.documentElement.style, k = uiScale();
+  style.setProperty("--hole-x", (at.x / k).toFixed(1) + "px");
+  style.setProperty("--hole-y", (at.y / k).toFixed(1) + "px");
+  style.setProperty("--hole-r", (at.r / k).toFixed(1) + "px");
 }
 
 /* One place decides the frame rate. Hidden: nothing, and the memory goes back.

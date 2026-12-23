@@ -74,6 +74,8 @@
 .look .top .r button:hover{color:var(--ink)}
 .look .top .wc{width:24px;text-align:center!important;font-size:16px}
 /* The search button in the top bar (the design's titlebar had no equivalent). */
+.look .top .wc .sq{display:block;width:10px;height:10px;margin:5px auto;border:1.5px solid}
+.look .top .wc .sq.on{width:8px;height:8px;box-shadow:3px -3px 0 -1.5px var(--p0),3px -3px 0 0}
 .look .top .r button.wb{width:24px;text-align:center}
 .look .top .r button.wb svg{width:20px;height:20px;display:block;margin:0 auto}
 .look .rec{display:inline-flex;align-items:center;gap:8px;color:var(--ink2)}

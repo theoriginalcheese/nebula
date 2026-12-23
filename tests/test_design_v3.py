@@ -86,7 +86,7 @@ check("settings sections cover every mapped control",
 
 # ---- geometry ------------------------------------------------------------
 check("core window is 1280x808", (d.WIDTH, d.HEIGHT) == (1280, 808))
-check("minimum window is 1080x700", (d.MIN_WIDTH, d.MIN_HEIGHT) == (1080, 700))
+check("minimum window is 900x560", (d.MIN_WIDTH, d.MIN_HEIGHT) == (900, 560))
 check("rail is 232 wide", d.RAIL_W == 232)
 check("titlebar is 46 tall", d.TITLEBAR_H == 46)
 

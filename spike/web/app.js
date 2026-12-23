@@ -167,9 +167,10 @@ function positionListboxPanel(host) {
   // lint-allow: a fixed-position popover placed once when it opens. It is not
   // in the document flow, so this reflows nothing behind it, and there is no
   // transform spelling of "sit under that trigger".
-  panel.style.top = `${rect.bottom + 4}px`;
-  panel.style.left = `${rect.left}px`;
-  panel.style.minWidth = `${rect.width}px`;
+  const k = uiScale();        // the panel is zoomed, the rect is in window pixels
+  panel.style.top = `${rect.bottom / k + 4}px`;
+  panel.style.left = `${rect.left / k}px`;
+  panel.style.minWidth = `${rect.width / k}px`;
 }
 
 function paintListboxPanel() {
@@ -2109,7 +2110,7 @@ function fail(where, err) {
   hud.appendChild(row);
 }
 
-/** Frameless main window: edge/corner grips → native Windows resize loop. */
+/** Frameless main window: the host sizes it while an edge is held. */
 function wireResizeEdges() {
   const root = $("resize-edges");
   if (!root || root.dataset.wired === "1") return;
@@ -2133,6 +2134,54 @@ function wireResizeEdges() {
   });
 }
 
+const windowApi = () => window.pywebview && window.pywebview.api;
+const isFull = () => document.documentElement.classList.contains("is-full");
+
+async function toggleFull() {
+  const api = windowApi();
+  if (!api || !api.toggle_fullscreen) return;
+  const r = await api.toggle_fullscreen();
+  const full = !!(r && r.full);
+  document.documentElement.classList.toggle("is-full", full);
+  const b = $("btn-full"), name = full ? "Leave full screen" : "Full screen";
+  b.textContent = full ? "\uE923" : "\uE922";
+  b.title = name + " (F11)";
+  b.setAttribute("aria-label", name);
+  if (window.Look) Look.render();
+}
+
+function stepWindow(direction) {
+  const api = windowApi();
+  if (api && api.step_window && !isFull()) api.step_window(direction);
+}
+
+/* F11 fills the screen. Ctrl with +, -, 0 or the wheel sizes the window, in
+   place of the browser's own zoom, which would only magnify the page. */
+function wireWindowSize() {
+  addEventListener("keydown", (e) => {
+    if (e.key === "F11") {
+      e.preventDefault();
+      if (!e.repeat) toggleFull();
+    } else if (e.ctrlKey && !e.altKey && "+=-_0".includes(e.key)) {
+      e.preventDefault();
+      stepWindow(e.key === "0" ? 0 : "+=".includes(e.key) ? 1 : -1);
+    }
+  }, true);
+  let last = 0;
+  addEventListener("wheel", (e) => {
+    if (!e.ctrlKey) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (performance.now() - last < 90) return;
+    last = performance.now();
+    stepWindow(e.deltaY < 0 ? 1 : -1);
+  }, { passive: false, capture: true });
+  const onBar = (e) => e.target.closest(".pywebview-drag-region") && !e.target.closest("button");
+  addEventListener("dblclick", (e) => { if (onBar(e)) toggleFull(); });
+  // Full screen has nowhere to be dragged to.
+  addEventListener("mousedown", (e) => { if (isFull() && onBar(e)) e.stopPropagation(); }, true);
+}
+
 let bootWired = false;
 
 async function ensureBoot() {
@@ -2148,6 +2197,7 @@ async function ensureBoot() {
       bootWired = true;
       wireSetup();
       wireResizeEdges();
+      wireWindowSize();
       if (cfg.setup && cfg.setup.needed) startSetup(cfg);
     }
   } catch (e) { fail("boot", e); }
@@ -2401,6 +2451,7 @@ document.addEventListener("click", async (e) => {
     return moonlightAction("open");
   }
   if (e.target.closest("#btn-close")) return window.pywebview.api.close();
+  if (e.target.closest("#btn-full")) return toggleFull();
   if (e.target.closest("#btn-min")) return window.pywebview.api.minimise();
   if (e.target.closest("#btn-refresh")) return load();
   if (e.target.closest("#btn-refresh-clips")) {
@@ -2855,6 +2906,11 @@ document.addEventListener("keydown", async (e) => {
   if (paletteHotkeyMatch(e)) {
     e.preventDefault();
     openPalette();
+    return;
+  }
+
+  if (e.key === "Escape" && isFull() && !lookShown() && !e.target.matches("input, textarea")) {
+    toggleFull();
     return;
   }
 

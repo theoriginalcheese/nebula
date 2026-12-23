@@ -19,7 +19,6 @@ import time
 
 import psutil
 
-from obsauto import design_v3 as dv
 from obsauto import hotkey as hotkey_mod
 from obsauto import replay as replay_mod
 from spike.dial import (
@@ -27,8 +26,10 @@ from spike.dial import (
     background_for_open, pause_label, record_label, row_action, status_word,
 )
 from spike.windows import NebulaWindows, _run_on_gui
+from spike.winsize import WindowSizer
 from obsauto import tray_app
 from obsauto.app_log import log_to_file
+from obsauto.config import save_config
 from obsauto.monitor import Monitor, ensure_obs_running, is_obs_running
 from obsauto.obs_client import OBSError, OBSClient
 from spike.webview_power import apply_webview_power, gpu_page_state, window_on_screen
@@ -677,22 +678,22 @@ class NebulaHost:
     def attach(self, window):
         self.window = window
 
-    def enable_user_resize(self):
-        """Restore WS_THICKFRAME on the frameless window for the HTML resize grips.
+    @property
+    def sizer(self):
+        """Edge drags, bigger/smaller and full screen. See winsize.py."""
+        if getattr(self, "_sizer", None) is None:
+            self._sizer = WindowSizer(
+                lambda: self._main_hwnd(ctypes.windll.user32), self._keep_window_size)
+        return self._sizer
 
-        Not implemented yet — frameless strips the bit and nothing here adds
-        it back via ctypes. No-op so boot doesn't die on it; the .resize-edge
-        grips stay inert until this is written.
-        """
-        self._log("[Window] enable_user_resize: not implemented, resize grips are inert.")
-
-    def begin_resize(self, edge):
-        """Would start the native size-move loop for an HTML edge/corner grip.
-
-        Not implemented yet — see enable_user_resize(). False so the JS
-        promise resolves instead of rejecting into a console error.
-        """
-        return False
+    def _keep_window_size(self, w, h):
+        self.config["window_size"] = [w, h]
+        # Ctrl and the wheel make a run of sizes: write the last one, once.
+        if getattr(self, "_size_timer", None):
+            self._size_timer.cancel()
+        self._size_timer = threading.Timer(0.6, save_config, (self.config,))
+        self._size_timer.daemon = True
+        self._size_timer.start()
 
     def show(self):
         if not self.window:
@@ -1079,7 +1080,7 @@ class NebulaHost:
                     dpi = self._window_dpi(hwnd)
                     if dpi and dpi != last_dpi:
                         if last_dpi:
-                            self._rescale_for_dpi(hwnd, last_dpi, dpi)
+                            self._rescale_for_dpi(last_dpi, dpi)
                         last_dpi = dpi
                 except Exception:
                     hwnd = 0
@@ -1200,8 +1201,8 @@ class NebulaHost:
         except Exception:
             return 0
 
-    def _rescale_for_dpi(self, hwnd, old_dpi, new_dpi):
-        """Resize the window when it crosses onto a different-DPI monitor.
+    def _rescale_for_dpi(self, old_dpi, new_dpi):
+        """Keep the window's logical size when it changes to other scaling.
 
         Per-monitor awareness means Windows stops stretching for us and sends
         WM_DPICHANGED expecting the app to resize itself. WinForms under
@@ -1210,21 +1211,13 @@ class NebulaHost:
         100% monitor leaves a 1920px-wide window - it "goes huge". WebView2
         rescales its own content on the DPI change, so only the frame is wrong.
 
-        Keeping the design size constant in *logical* units is the whole fix:
-        the window should always be dv.WIDTH x dv.HEIGHT of design units,
-        whatever the monitor. Polling at 1s rather than handling WM_DPICHANGED
-        because subclassing the WndProc through pythonnet is far more machinery
-        than a resize that can lag a frame.
+        Polling at 1s rather than handling WM_DPICHANGED because subclassing
+        the WndProc through pythonnet is far more machinery than a resize that
+        can lag a frame.
         """
         try:
-            SWP_NOMOVE, SWP_NOZORDER, SWP_NOACTIVATE = 0x0002, 0x0004, 0x0010
-            w = int(dv.WIDTH * new_dpi / 96.0)
-            h = int(dv.HEIGHT * new_dpi / 96.0)
-            ctypes.windll.user32.SetWindowPos(
-                hwnd, 0, 0, 0, w, h,
-                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE)
-            self._log("[Window] Monitor DPI %d -> %d, resized to %dx%d."
-                      % (old_dpi, new_dpi, w, h))
+            rect = self.sizer.rescale(old_dpi, new_dpi)
+            self._log("[Window] Monitor DPI %d -> %d, now %s." % (old_dpi, new_dpi, rect))
         except Exception as exc:
             self._log("[Window] DPI rescale failed: %s" % exc)
 

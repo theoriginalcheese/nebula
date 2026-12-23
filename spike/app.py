@@ -61,6 +61,7 @@ from obsauto import steam_scanner
 from obsauto import classifier as classifier_module
 from spike import host as host_mod
 from spike.webview_power import prepare_webview_process
+from spike.winsize import opening_size
 
 # Main script is flattened to _MEIPASS/app.py under PyInstaller onefile, so
 # dirname(__file__) is _MEIPASS — not spike/. Web assets live at spike/web/.
@@ -574,10 +575,24 @@ class Api:
             self._host.hide()
 
     def begin_resize(self, edge):
-        """HTML edge/corner grips → native Windows size loop (frameless main)."""
-        if self._host:
-            return bool(self._host.begin_resize(edge))
-        return False
+        """An edge or corner was pressed: size the window until it is let go."""
+        return self._size("drag", str(edge))
+
+    def step_window(self, direction):
+        """Bigger (1), smaller (-1) or the usual size (0)."""
+        return self._size("step", int(direction))
+
+    def toggle_fullscreen(self):
+        return {"full": bool(self._size("toggle_full"))}
+
+    def _size(self, what, *args):
+        if not self._host:
+            return False
+        try:
+            return getattr(self._host.sizer, what)(*args)
+        except Exception as exc:
+            self._host._log("[Window] %s failed: %s" % (what, exc))
+            return self._host.sizer.full if what == "toggle_full" else False
 
     def tray(self):
         """Let the window show what the tray thinks the state is."""
@@ -3927,8 +3942,7 @@ def main():
     # from the 150% screen to a 100% one left a 1898px-wide window that is
     # 1898 logical px there - "it goes huge". v2 additionally scales the
     # non-client area and notifies child windows. The resize is still ours to
-    # do; see NebulaHost._rescale_for_dpi (preserves logical size across DPI,
-    # floors at MIN_*, refreshes toast/overlay placement).
+    # do; see WindowSizer.rescale (same logical size on the new monitor).
     #
     # Must run before any window exists: the first awareness call in a process
     # wins, and pywebview calls the old SetProcessDPIAware() when it builds the
@@ -4051,19 +4065,21 @@ def main():
     if not prepare_webview_process():
         log_to_file("[Window] Shared WebView2 environment hook not installed.")
 
+    width, height = opening_size(api.cfg)
     window = webview.create_window(
         "Nebula",
         index,
         js_api=api,
-        width=dv.WIDTH,
-        height=dv.HEIGHT,
-        min_size=(dv.MIN_WIDTH, dv.MIN_HEIGHT),  # 1080×700; no max — desktop decides
+        width=width,
+        height=height,
+        # Only a backstop: it is fixed in pixels at launch, so it would be wrong
+        # on a monitor with other scaling. winsize.py holds the real minimum.
+        min_size=(320, 200),
         frameless=True,          # the v3 titlebar is ours, drawn in HTML
         easy_drag=False,         # .pywebview-drag-region handles it instead
         background_color="#0A0812",
-        # resizable=True alone is not enough: frameless sets FormBorderStyle.None
-        # and strips WS_THICKFRAME. host.enable_user_resize() restores the bit;
-        # HTML .resize-edge grips call begin_resize → WM_NCLBUTTONDOWN.
+        # Frameless strips the sizing border, so .resize-edge grips in the page
+        # call begin_resize and winsize.py moves the rectangle itself.
         resizable=True,
         hidden=start_hidden,
     )
@@ -4081,9 +4097,11 @@ def main():
         host.start_replay()
         host.start_hotkeys()
         host.start_wake_listener()
-        # Style bits only at boot. Never SWP_FRAMECHANGED — blanks WebView2
-        # on this frameless form. HTML grips + thick-frame bit do the resize.
-        host.enable_user_resize()
+        if api.cfg.get("window_size"):
+            try:
+                host.sizer.set_size(width, height)
+            except Exception as exc:
+                log_to_file("[Window] saved size not applied: %s" % exc)
         host.start_window_watch()
         host.start_poll()
         if api.setup_needed():

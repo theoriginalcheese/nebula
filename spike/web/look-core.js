@@ -460,6 +460,9 @@
     if (moreLabel) r += '<button class="lnk no-drag" data-more="' + ST.page + '">' + esc(moreLabel) + "</button>";
     r += '<button class="wb no-drag" data-win="search" aria-label="Search">' + pixelIcon("search") + "</button>";
     r += '<button class="wc no-drag" data-win="min" aria-label="Minimise">&#8211;</button>';
+    const full = isFull();
+    r += '<button class="wc no-drag" data-win="full" title="' + (full ? "Leave full screen" : "Full screen") + ' (F11)" aria-label="' +
+      (full ? "Leave full screen" : "Full screen") + '"><i class="sq' + (full ? " on" : "") + '"></i></button>';
     r += '<button class="wc no-drag" data-win="close" aria-label="Close">&#10005;</button>';
     r += "</div>";
     // The bar drags the window; its own buttons must not.
@@ -812,6 +815,7 @@
     else if ("row" in d) rowClick(b);
     else if (d.more) classic(d.more);
     else if (d.win === "min") $("btn-min").click();
+    else if (d.win === "full") $("btn-full").click();
     else if (d.win === "close") $("btn-close").click();
     else if (d.win === "search") $("btn-palette").click();
   }
@@ -880,6 +884,7 @@
       } else if (e.key === "Escape") {
         if (ST.view) { set({ view: false }); setViewFlag(false); }
         else if (ST.folder) set({ folder: null });
+        else if (isFull()) toggleFull();
       } else if ((e.key === "Enter" || e.key === " ") && e.target.dataset &&
           e.target.dataset.set && e.target.tagName === "DIV") {
         // The stones' setting doors are divs; they answer Enter and Space.
@@ -890,11 +895,17 @@
   }
 
   /* --- mount ------------------------------------------------------------------------ */
+  let sizeTimer = 0;
   function onResize() {
     applyZoom();
-    // Masks and poses are keyed to the stage size, so repaint what is showing.
-    if (shown) render();
-    else syncTimers();
+    // Masks and poses are keyed to the stage size, so what is showing has to be
+    // redrawn. A drag sends a size every frame: draw ten times a second.
+    if (sizeTimer) return;
+    sizeTimer = setTimeout(() => {
+      sizeTimer = 0;
+      if (shown) render();
+      else syncTimers();
+    }, 100);
   }
 
   function mount() {

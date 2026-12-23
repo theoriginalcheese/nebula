@@ -41,6 +41,7 @@
           <button class="bar-btn icon-only no-drag" id="btn-palette" type="button"
                   title="Search (Ctrl K)" aria-label="Search"><i class="px" data-px="search"></i></button>
           <button class="icon-btn no-drag" id="btn-min" title="Minimise" aria-label="Minimise">&#xE921;</button>
+          <button class="icon-btn no-drag" id="btn-full" title="Full screen (F11)" aria-label="Full screen">&#xE922;</button>
           <button class="icon-btn no-drag" id="btn-close" title="Close" aria-label="Close">&#xE8BB;</button>
         </div>
       </header>
@@ -215,6 +216,14 @@
     </div>
 
   </div>
+</div>
+
+<!-- Frameless window: the edges it can be sized by. -->
+<div class="resize-edges" id="resize-edges" aria-hidden="true">
+  <i class="resize-edge n" data-edge="n"></i><i class="resize-edge s" data-edge="s"></i>
+  <i class="resize-edge e" data-edge="e"></i><i class="resize-edge w" data-edge="w"></i>
+  <i class="resize-edge nw" data-edge="nw"></i><i class="resize-edge ne" data-edge="ne"></i>
+  <i class="resize-edge sw" data-edge="sw"></i><i class="resize-edge se" data-edge="se"></i>
 </div>
 
 <!-- Corner update prompt. Not the toast slot: that one drains on its own. -->
