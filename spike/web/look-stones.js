@@ -17,19 +17,20 @@
 
   /* --- pose ---------------------------------------------------------------------
    * Row A of the design's pose(). Design x against 1264: left stays, 632 is
-   * W/2, right side becomes W-(1264-x). y stays as the design wrote it (top
-   * anchored), so the hole keeps its place over the page at any window size. */
+   * W/2, right side becomes W-(1264-x). y counts from the top, unless the
+   * page under the hole stands on the floor: then it moves down with it. */
   function pose(s, W, H) {
-    if (s.view) return [876, 176, 70];
+    const tall = H - 769;
+    if (s.view) return [W - 388, 176 + tall * 0.4, 70];
     const folders = s.folder && s.page === "clips" && s.clips === "folders";
     const rx = (x) => (x < 632 ? x : x === 632 ? W / 2 : W - (1264 - x));
     let p;
-    if (s.page === "session") p = [700, 312, 158];
+    if (s.page === "session") p = [700, 312 + tall * 0.3, 158];
     else if (s.page === "clips") {
-      p = folders ? [250, 196, 70] : s.clips === "recent" ? [930, 214, 84] : [884, 250, 108];
+      p = folders ? [250, 196, 70] : s.clips === "recent" ? [930, 214, 84] : [884, 250 * H / 769, 108];
     } else if (s.page === "games") p = [716, 262, 118];
     else if (s.page === "remote") p = [800, 236, 116];
-    else p = [632, 206, 130];   // settings
+    else p = [632, 206 + tall, 130];   // settings
     return [rx(p[0]), p[1], p[2]];
   }
 
@@ -241,21 +242,24 @@
   function doorArt(ui) {
     const d = D();
     if (!d) return;
+    // How wide the chosen slab ends up, worked out: it is still growing now.
+    const n = ui.querySelectorAll(".door").length;
+    const wide = Math.max(320, (Look.size().W - 80 - 8 * (n - 1)) * 4.6 / (n + 3.6));
     $$(".door .im[data-g]", ui).forEach(function (e) {
       const g = d.byKey ? d.byKey[e.dataset.g] : null;
       if (!g) return;
       const ht = e.parentNode.offsetHeight;
       const ar = (g.art && g.art.ar) || 1.78;
-      const iw = Math.max(ht * ar, 420);
       const on = e.parentNode.classList.contains("on");
+      const half = on ? Math.max(186, wide / 2 + 1) : 60;
+      const iw = Math.max(ht * ar, 420, half * 2), ih = Math.max(ht, iw / ar);
       const col = (g.art && g.art.col) || [120, 90, 130];
       const bg = g.art && g.art.url
-        ? "background:url(" + h.esc(g.art.url) + ") 0 0/" + iw.toFixed(0) + "px 100%"
+        ? "background:url(" + h.esc(g.art.url) + ") 0 " + (-(ih - ht) * ((g.art && g.art.fy) || 0.4)).toFixed(0) + "px/" + iw.toFixed(0) + "px " + ih.toFixed(0) + "px"
         : "background-color:rgb(" + col.join(",") + ")";   // lint-allow: computed
       e.style.cssText = "left:50%;right:auto;width:" + iw.toFixed(0) + "px;margin-left:" +
         (-g.art.fx * iw + (on && g.art.fx > 0.7 ? 30 : 0)).toFixed(0) + "px;" + bg;
       // never let the picture's edge show when the slab is wide
-      const half = on ? 186 : 60;
       let l = -g.art.fx * iw;
       const r = l + iw;
       if (l > -half) l = -half;

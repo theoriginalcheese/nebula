@@ -7,14 +7,14 @@
 
   // Stage width, refreshed once per backdrop() call (see correction: pose must
   // not call Look.size() per pixel).
-  let SW = 1264;
+  let SW = 1264, SH = 769;
 
   /* --- poses ------------------------------------------------------------------ */
   // The core may call pose(ST, W, H); fB/dimB call pose(ST) per pixel, so the
   // width falls back to SW, which backdrop() refreshes once per call.
-  function pose(ST, W) {
-    const w = W || SW;
-    if (ST.view) return [w - 388, 176, 70];
+  function pose(ST, W, H) {
+    const w = W || SW, tall = (H || SH) - 769;
+    if (ST.view) return [w - 388, 176 + tall * 0.4, 70];
     const P = {
       session: [392, 268, 124],
       clips: !Look.D || !Look.D.clips.length ? [w - 420, 300, 124] : ST.clips === "recent" ? [276, 284, 82] : [250, 236, 72],
@@ -30,7 +30,7 @@
     const p = pose(ST);
     const d = Math.hypot(x - p[0], (y - p[1]) * 1.2) / p[2];
     return h.clamp((d - 1.7) / 3.6, 0, 1) *
-      h.clamp((700 - y) / 330, 0, 1) *
+      h.clamp((SH - 69 - y) / 330, 0, 1) *
       h.clamp((x + 40) / 560, 0.1, 1) *
       h.clamp((y + 30) / 110, 0.25, 1);
   }
@@ -42,6 +42,7 @@
   function backdrop(ST, D, W, H) {
     // Read the stage width once per call: fB/dimB use it through pose().
     SW = Look.size().W;
+    SH = Look.size().H;
     if (ST.view) return null;
     const g = (key) => D.byKey[key] || null;
     const u = (G) => {
@@ -158,7 +159,7 @@
       // One folder open: show its clips.
       const G = D.byKey[ST.folder];
       if (!G) return "";
-      let out = '<div class="abs" style="left:40px;top:330px">' +
+      let out = '<div class="abs" style="left:40px;top:' + (330 + Look.size().tall) + 'px">' +
         '<button class="lnk" data-back>All folders</button>' +
         '<div class="big">' + h.esc(G.n) + "</div>" +
         '<div class="i2" style="margin-top:6px">' + h.count(G) + ", " + G.size + " recorded</div></div>";
@@ -179,7 +180,7 @@
       const C = recent[ST.ci] || recent[0];
       const G = D.byKey[C.g];
       let out = '<div class="abs" style="left:40px;top:78px">' + h.flip() + "</div>";
-      out += '<div class="abs" style="left:40px;top:424px">';
+      out += '<div class="abs" style="left:40px;top:' + (424 + Look.size().tall) + 'px">';
       out += '<div class="big">' + h.esc(G ? G.n : C.title) + "</div>";
       out += '<div style="display:flex;gap:28px;align-items:center;margin-top:8px">';
       out += '<span class="i2">' + h.esc([C.day + " " + C.time, C.len, C.size].filter(Boolean).join(", ")) + "</span>";
@@ -203,7 +204,7 @@
     const G = D.byKey[ST.game];
     if (!G) return "";
     let out = '<div class="abs" style="left:40px;top:78px">' + h.flip() + "</div>";
-    out += '<div class="abs" style="left:40px;top:424px">';
+    out += '<div class="abs" style="left:40px;top:' + (424 + Look.size().tall) + 'px">';
     out += '<div class="big">' + h.esc(G.n) + "</div>";
     out += '<div style="display:flex;gap:28px;align-items:center;margin-top:8px">';
     out += '<span class="i2">' + h.count(G) + ", " + G.size + " recorded</span>";
@@ -219,9 +220,9 @@
   pages.games = function () {
     const D = Look.D;
     const G = D.byKey[ST.game];
-    if (!G) return '<div class="abs sent" style="left:40px;top:326px;width:860px">' + h.noGames + "</div>";
+    if (!G) return '<div class="abs sent" style="left:40px;top:' + (326 + Look.size().tall) + 'px;width:860px">' + h.noGames + "</div>";
     const startLabel = { "": "treat it like the others", both: "record it and keep a replay", record: "record it", buffer: "only keep a replay" }[G.start] || "treat it like the others";
-    let out = '<div class="abs sent" style="left:40px;top:326px;width:560px">When <span style="color:var(--p4)">' + h.esc(G.n) + "</span> starts, ";
+    let out = '<div class="abs sent" style="left:40px;top:' + (326 + Look.size().tall) + 'px;width:560px">When <span style="color:var(--p4)">' + h.esc(G.n) + "</span> starts, ";
     out += '<span style="white-space:nowrap"><button class="pick" data-cs>' + startLabel + "</button>.</span> It saves in the " + h.esc(G.n) + " folder.</div>";
     // Strip of all games.
     const list = gs(D.games);
@@ -232,7 +233,7 @@
   pages.remote = function () {
     const D = Look.D;
     const s = h.stream();
-    let out = '<div class="abs" style="left:40px;top:326px;width:800px"><div class="sent">' + h.esc(s.t) + "</div>";
+    let out = '<div class="abs" style="left:40px;top:' + (326 + Look.size().tall) + 'px;width:800px"><div class="sent">' + h.esc(s.t) + "</div>";
     if (s.n) out += '<div class="i2" style="margin-top:10px">' + h.esc(s.n) + "</div>";
     out += '<div style="margin-top:22px">' + h.liveBtn(s) + "</div></div>";
     if (D.remote.devs.length > 1) {
@@ -267,7 +268,7 @@
     const s = ui.querySelector("[data-strip]");
     if (!s) return;
     const i = +s.dataset.strip;
-    const max = Math.max(0, s.children.length * 160 + 116 - 1224);
+    const max = Math.max(0, s.children.length * 160 + 116 - (Look.size().W - 40));
     s.style.transform = "translateX(" + (-Math.min(max, Math.max(0, i - 2) * 160)) + "px)";
   }
 

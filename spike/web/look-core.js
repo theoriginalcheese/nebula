@@ -42,9 +42,12 @@
     !rootEl().classList.contains("asleep") && !rootEl().classList.contains("quiet");
 
   /* --- size, zoom and pose ------------------------------------------------------ */
+  let sizeRaf = 0, sizing = false;   // sizing: the window edge is moving now
+
   function size() {
     const k = Math.min(innerWidth / DW, innerHeight / DH);
-    return { W: innerWidth / k, H: innerHeight / k, k };
+    // tall: how much taller the stage is than the design, for pages to share out.
+    return { W: innerWidth / k, H: innerHeight / k, k, tall: innerHeight / k - DH };
   }
 
   function applyZoom() {
@@ -59,7 +62,7 @@
     const sz = size();
     const p = impl.pose(ST, sz.W, sz.H);
     // impl poses in stage units; the scene wants window pixels.
-    sc.setPose({ px: p[0] * sz.k, py: p[1] * sz.k, pr: p[2] * sz.k });
+    sc.setPose({ px: p[0] * sz.k, py: p[1] * sz.k, pr: p[2] * sz.k }, sizing);
   }
 
   function register(dir, o) {
@@ -364,16 +367,29 @@
 
   function backdrop(o) {
     if (!artEl) return;
-    const key = o && o.url ? o.url + "|" + o.m : "";
-    if (artEl.dataset.k === key) return;
+    const sz = size();
+    const what = o && o.url ? o.url + "|" + o.m : "";
+    const same = !!what && artEl.dataset.what === what;
+    // While the edge is moving the mask only stretches; it is redrawn at the end.
+    if (same && sizing) {
+      $$(".pic.on", artEl).forEach((e) => { e.style.maskSize = "100% 100%"; });
+      return;
+    }
+    const key = what && what + "|" + Math.round(sz.W) + "|" + Math.round(sz.H);
+    if (artEl.dataset.k === key) {
+      $$(".pic.on", artEl).forEach((e) => { e.style.maskSize = Math.ceil(sz.W) + "px " + Math.ceil(sz.H) + "px"; });
+      return;
+    }
     artEl.dataset.k = key;
+    artEl.dataset.what = what;
     $$(".pic", artEl).forEach((e) => {
+      // Same picture at a new size: swap it, with nothing to fade between.
+      if (same) { e.remove(); return; }
       e.classList.remove("on");
       setTimeout(() => e.remove(), 600);   // the design's cross-fade
     });
     // A picture with no url is skipped: nothing to dissolve in.
     if (!o || !o.url) return;
-    const sz = size();
     const e = document.createElement("div");
     e.className = "pic";
     e.style.backgroundImage = 'url("' + o.url + '")';
@@ -385,6 +401,7 @@
     e.style.webkitMaskImage = mk;
     e.style.maskSize = Math.ceil(sz.W) + "px " + Math.ceil(sz.H) + "px";
     if (o.px) e.style.imageRendering = "pixelated";
+    if (same) e.style.transition = "none";
     artEl.appendChild(e);
     void e.offsetWidth;
     e.classList.add("on");
@@ -392,9 +409,10 @@
 
   /* --- the OBS view ------------------------------------------------------------------ */
   function viewHtml() {
-    // The design parked the view by direction; orbit's hole sits lower left.
-    const left = ST.dir === "orbit" ? 324 : 528;
-    const top = ST.dir === "orbit" ? 250 : 310;
+    // The picture stands under the hole, so it follows the hole's own anchor.
+    const sz = size();
+    const left = ST.dir === "orbit" ? sz.W / 2 - 308 : sz.W - 736;
+    const top = (ST.dir === "orbit" ? 250 : 310) + sz.tall * 0.4;
     return '<div class="view lit" style="left:' + left + "px;top:" + top + 'px">' +
       '<canvas id="look-vcv" width="696" height="392"></canvas>' +
       '<p class="ve">Waiting for a picture from OBS</p></div>';
@@ -898,14 +916,20 @@
   let sizeTimer = 0;
   function onResize() {
     applyZoom();
-    // Masks and poses are keyed to the stage size, so what is showing has to be
-    // redrawn. A drag sends a size every frame: draw ten times a second.
-    if (sizeTimer) return;
+    // The page follows the edge once a frame. What is slow to draw (the art's
+    // dither) waits until the size has settled.
+    if (shown && !sizeRaf) {
+      sizeRaf = requestAnimationFrame(() => {
+        sizeRaf = 0;
+        sizing = true;
+        try { render(); } finally { sizing = false; }
+      });
+    }
+    clearTimeout(sizeTimer);
     sizeTimer = setTimeout(() => {
-      sizeTimer = 0;
       if (shown) render();
       else syncTimers();
-    }, 100);
+    }, 150);
   }
 
   function mount() {

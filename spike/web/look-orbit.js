@@ -45,7 +45,7 @@
 
   /* --- pose: row C of the design's pose() --------------------------------------- */
   function pose(st, W, H) {
-    if (st.view) return [W / 2, 196, 74];
+    if (st.view) return [W / 2, 196 + (H - DH) * 0.4, 74];
     const o = st.folder && st.page === "clips" && st.clips === "folders";
     const row = {
       A: null,
@@ -123,20 +123,21 @@
           h.esc((g ? g.n : c.title) + " " + c.time) + '" style="width:560px;height:315px;' +
           clipIm(c) + '"></button>';
       });
-      return out + "</div><div class=\"abs\" id=\"tlab\" style=\"left:60px;top:576px;z-index:60\"></div>";
+      return out + "</div><div class=\"abs\" id=\"tlab\" style=\"left:60px;top:" + (Y(236, Look.size().H) + 340) + "px;z-index:60\"></div>";
     }
     if (ST.folder) {
       const g = byKey(ST.folder);
       if (!g) return "";
       const mine = D.clips.filter((c) => c.g === g.k);
-      let out = '<div class="open3 lit" style="left:212px;top:112px;width:840px;height:330px;' +
+      const sz = Look.size(), top = Y(96, sz.H) + 16;   // the hole looks over its edge
+      let out = '<div class="open3 lit" style="left:' + (sz.W / 2 - 420) + "px;top:" + top + 'px;width:840px;height:330px;' +
         'z-index:2;' + h.bpos(g, 840, 330) + '">' +
         '<div class="abs" style="inset:0;background:linear-gradient(transparent 40%,rgba(6,3,8,.88))"></div>' +
         '<div class="abs" style="left:28px;bottom:18px;z-index:3">' +
         '<div class="big" style="font-size:72px;line-height:76px">' + h.esc(g.n) + "</div>" +
         '<div class="i2">' + h.count(g) + ", " + h.esc(g.size) + " recorded</div></div></div>";
       out += '<button class="lnk abs" style="left:40px;top:80px" data-back>All folders</button>';
-      out += '<div class="abs scrx" style="left:0;right:0;top:466px;padding:4px 40px">' +
+      out += '<div class="abs scrx" style="left:0;right:0;top:' + (top + 354) + 'px;padding:4px 40px">' +
         '<div style="display:flex;gap:16px">';
       mine.forEach((c) => {
         out += '<div style="flex:none;width:224px">' + h.clip(c) + "</div>";
@@ -155,7 +156,7 @@
         h.esc(g.n + ", " + h.count(g)) + '" style="width:440px;height:248px;' +
         h.bpos(g, 440, 248) + '">' + nm + "</button>";
     });
-    return out + "</div><div class=\"abs\" id=\"rlab\" style=\"left:0;right:0;top:612px;" +
+    return out + "</div><div class=\"abs\" id=\"rlab\" style=\"left:0;right:0;top:" + (ringCentre().cy + 308) + "px;" +
       'text-align:center;pointer-events:none"></div>';
   }
 
@@ -247,13 +248,14 @@
     if (!cur) cur = SETS[0];
     if (!cur) return "";
     let out = "";
+    const cy = Y(372, Look.size().H);
     SETS.forEach((x, j) => {
       const a = (j - 2.5) * 0.31;
       out += '<button class="arc" data-set="' + h.esc(x.k) + '" aria-pressed="' +
         (x.k === ST.set) + '" style="left:' + (40 + Math.cos(a) * 430) + "px;top:" +
-        (372 + Math.sin(a) * 330) + 'px">' + h.esc(x.n) + "</button>";
+        (cy + Math.sin(a) * 330) + 'px">' + h.esc(x.n) + "</button>";
     });
-    out += '<div class="abs" style="left:700px;top:150px;width:484px">' +
+    out += '<div class="abs" style="left:700px;top:' + (cy - 222) + 'px;width:484px">' +
       '<div style="height:112px">' + h.fact(cur, 104) + "</div>" +
       '<div class="h1" style="margin:12px 0 20px">' + h.esc(cur.v) + "</div>" +
       h.setRows(cur) + "</div>";

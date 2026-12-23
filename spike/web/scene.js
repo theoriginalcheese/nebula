@@ -237,13 +237,13 @@ void main() {
     return { x: from.x + (to.x - from.x) * e, y: from.y + (to.y - from.y) * e, r: from.r + (to.r - from.r) * e };
   }
   /* A named pose, or a spot in window pixels: { px, py, pr }. */
-  function setPose(to) {
+  function setPose(to, snap) {
     const next = typeof to === "string" ? POSES[to] || POSES.home : to;
     if (next === pose || (next.pr && next.px === pose.px && next.py === pose.py && next.pr === pose.pr)) return;
     const start = placeNow();
     pose = next;
     // A held frame never glides: it is redrawn once, already there.
-    from = mode === "full" || mode === "slow" ? start : null;
+    from = !snap && (mode === "full" || mode === "slow") ? start : null;
     glideStart = performance.now();
     redraw();
   }
