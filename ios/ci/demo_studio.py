@@ -1,0 +1,98 @@
+"""A demo studio on 127.0.0.1, only for the simulator screenshots in CI.
+
+Same wire code as the real agent (`obsauto.mobile_agent.serve_mock`), with a
+seeded library, so a picture of the app never needs a real PC or real footage.
+
+    python ios/ci/demo_studio.py recording|paused|idle
+"""
+import io
+import os
+import sys
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+
+from obsauto import mobile_agent as agent_mod  # noqa: E402
+
+PORT = 8770
+TOKEN = "demo-device"
+GAMES = [("zenless-zone-zero", "Zenless Zone Zero", "both"),
+         ("sifu", "Sifu", "record"), ("hades-ii", "Hades II", "default"),
+         ("forza-horizon-5", "Forza Horizon 5", "buffer")]
+TINTS = [((255, 150, 60), (40, 16, 70)), ((220, 60, 70), (22, 14, 40)),
+         ((60, 200, 170), (16, 24, 60)), ((120, 150, 255), (30, 14, 50))]
+
+
+def still(index):
+    from PIL import Image, ImageDraw, ImageFilter
+    hot, dark = TINTS[index % 4]
+    img = Image.new("RGB", (640, 360), dark)
+    draw = ImageDraw.Draw(img)
+    cx = 120 + (index * 97) % 400
+    draw.ellipse((cx - 120, 40, cx + 120, 280), fill=hot)
+    draw.polygon([(0, 360), (0, 250), (200, 190), (420, 270), (640, 210), (640, 360)],
+                 fill=tuple(int(c * 0.6) for c in dark))
+    img = img.filter(ImageFilter.GaussianBlur(14))
+    out = io.BytesIO()
+    img.save(out, "JPEG", quality=85)
+    return out.getvalue()
+
+
+def build(state):
+    now = datetime.now(timezone.utc)
+    demo = agent_mod.seed_mock(now)
+    demo.token = TOKEN
+    demo.games = []
+    for i, (gid, name, capture) in enumerate(GAMES):
+        row = agent_mod._game(gid, name, "steam" if i % 2 else "user", capture,
+                              14 - i * 3, (92 - i * 21) * 10 ** 9,
+                              now - timedelta(hours=5 * i + 1))
+        row["weekPlaytime"] = [(3600.0 * ((d * (i + 2) + i) % 4)) for d in range(7)]
+        demo.games.append(row)
+    demo.pending = [] if state == "recording" else demo.pending
+    stills = {}
+    for i, clip in enumerate(demo.clips):
+        gid, name, _ = GAMES[i % 4]
+        cid = "clip-%012x" % (i + 1)
+        when = now - timedelta(hours=i * 7 + 2)
+        clip.update(id=cid, game={"id": gid, "name": name}, folder=name,
+                    createdAt=agent_mod._iso(when), writing=False,
+                    file=when.strftime("%Y-%m-%d %H-%M-%S.mkv"),
+                    kind="replay" if i % 5 == 1 else "recording",
+                    duration=30.0 if i % 5 == 1 else 900.0 + i * 211,
+                    bytes=(34 if i % 5 == 1 else 900 + i * 260) * 10 ** 6,
+                    thumbnailURL="/thumbs/%s.jpg" % cid)
+        stills[cid + ".jpg"] = still(i)
+    demo.thumb_bytes = stills.get
+    demo.foreground = {"id": GAMES[0][0], "name": GAMES[0][1]}
+    demo.peers = [{"name": "Studio-PC", "online": True, "isHost": True},
+                  {"name": "nas", "online": True, "isHost": False},
+                  {"name": "laptop", "online": False, "isHost": False}]
+    if state != "idle":
+        demo._begin("record")
+        demo.session["startedAt"] = agent_mod._iso(now - timedelta(minutes=42, seconds=17))
+        demo.session["bytesWritten"] = 15_300_000_000
+        if state == "paused":
+            demo.session.update(state="paused", pausedAt=agent_mod._iso(now))
+    else:
+        clip = demo.clips[0]
+        demo.session["lastSession"] = {
+            "game": clip["game"], "endedAt": clip["createdAt"], "duration": 5130.0,
+            "bytes": 31_000_000_000, "highlightCount": 6, "offload": "done"}
+
+    def tick():
+        while True:
+            demo.clock = datetime.now(timezone.utc)
+            time.sleep(0.5)
+
+    threading.Thread(target=tick, daemon=True).start()
+    return demo
+
+
+if __name__ == "__main__":
+    agent_mod.serve_mock(build(sys.argv[1] if len(sys.argv) > 1 else "idle"),
+                         "127.0.0.1", PORT)
+    while True:
+        time.sleep(3600)

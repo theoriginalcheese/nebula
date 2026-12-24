@@ -1,0 +1,40 @@
+# Pictures of the phone app in a simulator, against a demo studio on the
+# runner itself. No secrets, no real PC. Free on a public repository.
+name: iOS screenshots
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [phone-companion]
+    paths: ["ios/**", ".github/workflows/ios-shots.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-shots-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  shots:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen && python3 -m pip install --break-system-packages pillow
+      - name: Build for the simulator
+        working-directory: ios
+        run: |
+          xcodegen generate
+          set -o pipefail
+          xcodebuild build -project Nebula.xcodeproj -scheme Nebula -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/dd \
+            CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLED=NO 2>&1 \
+            | tee build.log | grep -E "error:|warning: unre|BUILD" || { tail -40 build.log; exit 1; }
+      - run: bash ios/ci/shots.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          path: ios/build/shots
+          retention-days: 7

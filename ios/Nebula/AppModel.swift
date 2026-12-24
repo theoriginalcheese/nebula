@@ -115,7 +115,25 @@ final class AppModel: ObservableObject {
             client.start(saved)
             armOfflineTimer()
         }
+        #if DEBUG
+        applyDemoLaunch()
+        #endif
     }
+
+    #if DEBUG
+    /// CI screenshots pick a screen by launch environment (ios/ci/shots.sh).
+    private func applyDemoLaunch() {
+        let env = ProcessInfo.processInfo.environment
+        if let layout = env["NEBULA_DEMO_LAYOUT"].flatMap(NowLayout.init(rawValue:)) { prefs.nowLayout = layout }
+        if let kind = env["NEBULA_DEMO_BG"].flatMap(BackgroundKind.init(rawValue:)) { prefs.background = kind }
+        guard let tab = env["NEBULA_DEMO_TAB"], !tab.isEmpty else { return }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            if tab == "settings" { self.settingsPresented = true }
+            self.requestedTab = PhoneTab(rawValue: tab.capitalized)
+        }
+    }
+    #endif
 
     var hasSavedToken: Bool { endpoint != nil }
 

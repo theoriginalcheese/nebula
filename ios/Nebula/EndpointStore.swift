@@ -60,6 +60,12 @@ enum EndpointStore {
     private static let account = "studio"
 
     static func load() -> StudioEndpoint? {
+        #if DEBUG
+        let env = ProcessInfo.processInfo.environment
+        if let host = env["NEBULA_DEMO_HOST"], let token = env["NEBULA_DEMO_TOKEN"] {
+            return StudioEndpoint(host: host, port: 8770, token: token)
+        }
+        #endif
         guard let data = read(),
               let stored = try? JSONDecoder().decode(Stored.self, from: data),
               !stored.host.isEmpty, !stored.token.isEmpty

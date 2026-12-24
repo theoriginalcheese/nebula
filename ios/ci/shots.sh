@@ -1,0 +1,27 @@
+#!/bin/bash
+# Screenshots of the Debug build in a simulator, against ios/ci/demo_studio.py.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+OUT="$PWD/build/shots"; mkdir -p "$OUT"
+APP=$(find build/dd -name Nebula.app -path '*iphonesimulator*' | head -1)
+UDID=$(xcrun simctl list devices available -j | python3 -c '
+import json,sys
+rows=[d for r,ds in sorted(json.load(sys.stdin)["devices"].items()) if "iOS" in r for d in ds]
+pro=[d for d in rows if d["name"].endswith(" Pro")] or rows
+print(pro[-1]["udid"])')
+xcrun simctl boot "$UDID" || true
+xcrun simctl bootstatus "$UDID" -b
+xcrun simctl status_bar "$UDID" override --time 21:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3
+xcrun simctl install "$UDID" "$APP"
+
+studio() { pkill -f demo_studio.py || true; sleep 0.5; python3 ci/demo_studio.py "$1" & sleep 2; }
+shot() { # name tab layout background
+  xcrun simctl terminate "$UDID" app.nebula.mobile 2>/dev/null || true
+  SIMCTL_CHILD_NEBULA_DEMO_HOST=127.0.0.1 SIMCTL_CHILD_NEBULA_DEMO_TOKEN=demo-device \
+  SIMCTL_CHILD_NEBULA_DEMO_TAB="$2" SIMCTL_CHILD_NEBULA_DEMO_LAYOUT="${3:-}" \
+  SIMCTL_CHILD_NEBULA_DEMO_BG="${4:-}" xcrun simctl launch "$UDID" app.nebula.mobile
+  sleep "${WAIT:-6}"
+  xcrun simctl io "$UDID" screenshot --type=png "$OUT/$1.png"
+}
+source ci/shotlist.sh
+pkill -f demo_studio.py || true
