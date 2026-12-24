@@ -130,9 +130,6 @@ FIELDS = (
     Field("idle_scene_enabled", "Paper town while idle", "bool", "recording",
           hint="OBS shows the paper town while nothing is recording, and "
                "switches back before a recording starts."),
-    Field("idle_scene_name", "Idle scene name", "text", "recording",
-          hint="The OBS scene Nebula makes for the paper town. Blank uses "
-               "Nebula Idle."),
 
     # ---- Instant replay (7a) ----
     Field("replay_enabled", "Instant replay", "bool", "replay",
@@ -517,5 +514,8 @@ INTERNAL_KEYS = frozenset({
     "ffmpeg_notice_dismissed",   # 7f: the one-time "install ffmpeg" row
     "dashboard_layout",          # 6.8: written by Customise, not by hand
     "dashboard_grid",            # the retired interim key
+    # Not a field: idle_scene.py can't follow a rename while running, and the
+    # recording scene's own name here would make games record the wrong scene.
+    "idle_scene_name",
     "appearance_accent",         # retired in 4.3.0: the scene sets the colours
 })
