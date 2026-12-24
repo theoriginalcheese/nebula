@@ -24,12 +24,12 @@ class QueueRetryTest(unittest.TestCase):
                 off._mark_success = off._notify = Mock()
                 attempts = []
 
-                def process(item):
+                def process(item, attempts=attempts):
                     attempts.append(item["path"])
                     self.assertLessEqual(len(attempts), 2, "retry without backoff")
                     return item["path"] == "good"
 
-                def stop_at_backoff(timeout):
+                def stop_at_backoff(timeout, off=off):
                     self.assertGreater(timeout, 0)
                     off._stop = True
                     return True

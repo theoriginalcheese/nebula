@@ -36,7 +36,10 @@ exclude = ["build", "dist", "graphify-out", "__pycache__", "design/ui-v3/_ds",
            # and scratch output from the toast capture tools. Unreferenced by
            # anything tracked, and one file is a fragment that doesn't parse -
            # which was enough to make `ruff check .` fail on the whole repo.
-           "_alien_toast_scan", "tools/_toast_demo*"]
+           "_alien_toast_scan", "tools/_toast_demo*",
+           # Same again: the approved toast's code, cut out of commit a1ebd65
+           # as a reference. Fragments, so they neither parse nor resolve.
+           "design/toast-canonical/source"]
 
 [lint]
 select = [
