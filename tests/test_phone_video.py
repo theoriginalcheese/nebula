@@ -67,6 +67,18 @@ try:
         check("the export is one MP4", done.endswith("clip-a.mp4") and os.path.getsize(done) > 0)
         stamp = os.path.getsize(done)
         check("asking again reuses it", videos.export("clip-a", source, 20) == done and os.path.getsize(done) == stamp)
+        part = videos.export("clip-a", source, 20, (5000, 9000))
+        seconds = float(subprocess.check_output(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", part]))
+        check("a part is only that stretch", 3.7 < seconds < 4.4 and part != done)
+        check("a part of a long recording is allowed",
+              os.path.exists(videos.export("clip-c", source, 3 * 3600, (1000, 2000))))
+        for bad in ((9000, 5000), (30000, 31000)):
+            try:
+                videos.export("clip-a", source, 20, bad)
+                check("a part outside the recording is refused", False)
+            except Refused:
+                check("a part outside the recording is refused", True)
         for name, length in (("a long recording", 3 * 3600), ("an unknown length", None)):
             try:
                 videos.export("clip-b", source, length)

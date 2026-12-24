@@ -133,6 +133,8 @@ class MobileAgent:
 
     #: Verbs that wait on another process, so they must not hold the lock.
     unlocked = ()
+    #: The last button pressed on a widget: {"verb", "at", "problem"}.
+    last_action = None
 
     def __init__(self, token, games, non_games, pending, clips, foreground, now=None):
         self.token = token
@@ -542,6 +544,7 @@ class MobileAgent:
                 "copying": sum(1 for row in self.clips
                                if row.get("offload") == "queued" or isinstance(row.get("offload"), dict)),
                 "offloadTarget": self.settings["offload"].get("target"),
+                "lastAction": self.last_action,
             }
 
     def _event(self, kind, data):
@@ -697,6 +700,8 @@ def _serve_api(conn, agent, header):
     elif method == "POST" and verb in _HTTP_VERBS:
         replies = agent.handle({"type": verb, "id": "http"}, Link(paired=True))
         bad = next((row["data"] for row in replies if row["type"] == "error"), None)
+        agent.last_action = {"verb": verb, "at": _iso(_now()),
+                             "problem": bad["message"] if bad else None}
         body = agent.widget_view()
         body["problem"] = bad["message"] if bad else None
         _send_json(conn, "409 Conflict" if bad else "200 OK", body)
@@ -837,11 +842,12 @@ def _serve_clip(conn, agent, header):
     _send_file(conn, header, path)
 
 
-_VIDEO_PATH = re.compile(r"^/v1/clip/(clip-[0-9a-f]{12})/(index\.m3u8|seg(\d{5})\.ts|video\.mp4)$")
+_VIDEO_PATH = re.compile(r"^/v1/clip/(clip-[0-9a-f]{12})/(index\.m3u8|seg(\d{5})\.ts|video\.mp4|part-(\d{1,9})-(\d{1,9})\.mp4)$")
 
 
 def _serve_video(conn, agent, header):
-    """A recording as H.264: an HLS playlist, one piece of it, or one MP4."""
+    """A recording as H.264: an HLS playlist, one piece of it, or one MP4
+    of all of it or of `part-<from>-<to>` in milliseconds."""
     from obsauto.phone_video import Refused, playlist
     conn.settimeout(120)
     match = _VIDEO_PATH.match(_request_path(header))
@@ -857,9 +863,11 @@ def _serve_video(conn, agent, header):
             if not duration:
                 raise Refused("The PC couldn't read that recording's length.")
             _send_text(conn, "application/vnd.apple.mpegurl", playlist(duration))
-        elif wanted == "video.mp4":
+        elif wanted.endswith(".mp4"):
+            part = (int(match.group(4)), int(match.group(5))) if match.group(4) else None
+            conn.settimeout(620)
             _send_file(conn, header, agent.videos.export(
-                clip_id, path, agent.clip_duration(clip_id, path)))
+                clip_id, path, agent.clip_duration(clip_id, path), part))
         else:
             piece = agent.videos.piece(clip_id, path, int(match.group(3)),
                                        agent.clip_duration(clip_id, path))

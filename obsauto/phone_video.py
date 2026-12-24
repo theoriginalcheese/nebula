@@ -149,36 +149,45 @@ class Videos:
 
     # -- one file ----------------------------------------------------------
 
-    def export(self, clip_id, source, duration):
-        """The whole clip as one MP4 in the temp folder, made once."""
+    def export(self, clip_id, source, duration, part=None):
+        """The clip, or the `(first, last)` milliseconds of it, as one MP4 in
+        the temp folder, made once."""
         self._need_ffmpeg()
         self.sweep()
+        name, cut = clip_id, []
+        if part is not None and duration is not None:
+            first, last = part
+            if not 0 <= first < last or first / 1000.0 >= duration:
+                raise Refused("That part isn't in the recording.")
+            name += "-%d-%d" % part
+            cut = ["-ss", "%.3f" % (first / 1000.0), "-t", "%.3f" % ((last - first) / 1000.0)]
+            duration = min(duration, last / 1000.0) - first / 1000.0
         if duration is None or duration > LONGEST_EXPORT:
-            raise Refused("That recording is over 20 minutes. Trim the part you want first.")
+            raise Refused("That's over 20 minutes. Use Save part and pick a shorter stretch.")
         os.makedirs(self.folder, exist_ok=True)
-        done = os.path.join(self.folder, clip_id + ".mp4")
+        done = os.path.join(self.folder, name + ".mp4")
         with self._export_lock:
             if os.path.exists(done):
                 os.utime(done)
                 return done
             if shutil.disk_usage(self.folder).free < SPARE_BYTES:
                 raise Refused("The PC's system drive is too full to prepare the video.")
-            part = os.path.join(self.folder, clip_id + ".part.mp4")
+            unfinished = os.path.join(self.folder, name + ".part.mp4")
             while True:
                 process = self._spawn(
-                    [self._ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-hwaccel", "auto",
-                     "-i", source] + self._picture()
-                    + ["-tag:v", "avc1", "-movflags", "+faststart", part])
+                    [self._ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-hwaccel", "auto"]
+                    + cut + ["-i", source] + self._picture()
+                    + ["-tag:v", "avc1", "-movflags", "+faststart", unfinished])
                 try:
                     code = process.wait(600)
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait(5)
                     code = None
-                if code == 0 and os.path.exists(part):
-                    os.replace(part, done)
+                if code == 0 and os.path.exists(unfinished):
+                    os.replace(unfinished, done)
                     return done
-                _forget(part)
+                _forget(unfinished)
                 if code is None or self._encoder + 1 >= len(ENCODERS):
                     raise Refused("The PC couldn't convert that recording.")
                 self._encoder += 1
