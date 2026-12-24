@@ -68,7 +68,7 @@ enum StudioFormat {
 
     static func hours(_ seconds: Double) -> String {
         let minutes = max(0, Int((seconds / 60).rounded()))
-        return minutes < 60 ? "\(minutes)m" : minutes % 60 == 0 ? "\(minutes / 60)h" : "\(minutes / 60)h \(minutes % 60)m"
+        return minutes < 60 ? "\(minutes)m" : minutes % 60 == 0 ? "\(minutes / 60)h" : "\(minutes / 60)h\u{00A0}\(minutes % 60)m"
     }
 
     static func length(_ seconds: Double) -> String {

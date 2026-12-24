@@ -150,7 +150,8 @@ struct SessionView: View {
         if last.duration > 0 { parts.append(StudioFormat.hours(last.duration)) }
         parts.append(StudioFormat.bytes(last.bytes))
         if last.highlightCount > 0 { parts.append(StudioFormat.count(last.highlightCount, "mark")) }
-        return "Last was \(last.game.name), \(StudioFormat.dayAndTime(last.endedAt, now: Date())). \(parts.joined(separator: ", "))."
+        let when = StudioFormat.dayAndTime(last.endedAt, now: Date()).replacingOccurrences(of: "Today, ", with: "today at ")
+        return "Last was \(last.game.name), \(when). \(parts.joined(separator: ", "))."
     }
 
     // MARK: - Further down

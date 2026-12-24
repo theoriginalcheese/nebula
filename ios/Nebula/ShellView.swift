@@ -26,7 +26,7 @@ struct ShellView: View {
         let shown = backdrop
         let look = Look.wearing(shown.colour, recording: model.studio?.session.recording == true)
         ZStack(alignment: .bottom) {
-            Backdrop(place: shown.place, reference: model.prefs.gameArt ? shown.reference : nil, focus: shown.focus, foot: shown.foot)
+            Backdrop(place: shown.place, reference: model.prefs.gameArt ? shown.reference : nil, focus: shown.focus, words: shown.words)
             page
                 .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: 62) }
                 .opacity(model.link == .connecting ? 0.55 : 1)
@@ -140,7 +140,7 @@ struct ShellView: View {
         var reference: String?
         var focus = CGPoint(x: 0.5, y: 0.4)
         var colour: [Int]?
-        var foot: CGFloat = 330
+        var words: CGFloat = 0.38
     }
 
     private var backdrop: Behind {
@@ -151,21 +151,21 @@ struct ShellView: View {
         case let .clip(id):
             return behind((studio?.clips.first { $0.id == id } ?? model.listed?.first { $0.id == id })?.game.id, .clip, art: false)
         case let .folder(id):
-            return behind(id, .folder, foot: 480)
+            return behind(id, .folder, words: 0.2)
         case nil:
             break
         }
         switch tab {
-        case .now: return behind(live, .session, foot: 330)
-        case .clips: return behind(stage.clipGame, .clips, foot: 400)
-        case .games: return behind(stage.game, .games, foot: 400)
-        case .remote: return behind(live, .remote, foot: 380)
+        case .now: return behind(live, .session)
+        case .clips: return behind(stage.clipGame, .clips)
+        case .games: return behind(stage.game, .games)
+        case .remote: return behind(live, .remote)
         }
     }
 
-    private func behind(_ id: String?, _ place: Backdrop.Place, art: Bool = true, foot: CGFloat = 330) -> Behind {
+    private func behind(_ id: String?, _ place: Backdrop.Place, art: Bool = true, words: CGFloat = 0.38) -> Behind {
         guard let game = model.studio?.games.first(where: { $0.id == id }) else { return Behind(place: place) }
-        var out = Behind(place: place, colour: game.coverColour, foot: foot)
+        var out = Behind(place: place, colour: game.coverColour, words: words)
         if art {
             out.reference = game.coverURL ?? model.studio?.newestStill(of: game.id)
             if game.coverURL != nil, let at = game.coverFocus, at.count == 2 { out.focus = CGPoint(x: at[0], y: at[1]) }
@@ -238,7 +238,8 @@ struct Backdrop: View {
     let place: Place
     var reference: String?
     var focus = CGPoint(x: 0.5, y: 0.4)
-    var foot: CGFloat = 330
+    /// How far down the words begin, as a share of the screen.
+    var words: CGFloat = 0.38
     @EnvironmentObject private var model: AppModel
     @Environment(\.look) private var look
     @Environment(\.calm) private var calm
@@ -251,10 +252,17 @@ struct Backdrop: View {
             ZStack {
                 HoleScene(pose: pose, ramp: look.ramp, moving: moving)
                 if let picture, reference != nil {
-                    Dissolve(picture: picture, focus: focus, pose: pose, foot: foot)
+                    Dissolve(picture: picture, focus: focus, pose: pose, foot: box.size.height * (1 - words) - 90)
                         .id("\(shown ?? "") \(place)")
                         .transition(.opacity)
                 }
+            }
+            .overlay(alignment: .bottom) {
+                // Bright art must not swallow the words on it.
+                LinearGradient(stops: [.init(color: look.ground.opacity(0), location: 0),
+                                       .init(color: look.ground.opacity(picture == nil || reference == nil ? 0 : 0.7), location: 0.1)],
+                               startPoint: .top, endPoint: .bottom)
+                    .frame(height: box.size.height * (1 - words) + 40)
             }
             .animation(calm ? nil : .easeInOut(duration: 0.6), value: shown)
             .animation(calm ? nil : .easeInOut(duration: 0.6), value: place)
@@ -287,7 +295,7 @@ struct Backdrop: View {
         case .clip: (0.56, 0.088, 17)
         case .games: (0.3, 0.2, 46)
         case .remote: (0.5, 0.27, 66)
-        case .settings: (0.74, 0.187, 40)
+        case .settings: (0.79, 0.187, 36)
         case .pair: (0.5, 0.2, 58)
         }
         return Pose(x: size.width * x, y: size.height * y, radius: r)
@@ -360,6 +368,7 @@ struct Page<Content: View>: View {
     var anchored = false
     @ViewBuilder var content: (CGFloat) -> Content
     @State private var scrolled = false
+    @Environment(\.look) private var look
 
     var body: some View {
         GeometryReader { box in
@@ -380,7 +389,7 @@ struct Page<Content: View>: View {
                 .background {
                     GeometryReader { inner in
                         let past = inner.frame(in: .named("page")).minY < -20
-                        Color.clear.onChange(of: past) { _, now in scrolled = now }
+                        Color.clear.onChange(of: past, initial: true) { _, now in scrolled = now }
                     }
                 }
             }
@@ -398,6 +407,11 @@ struct Page<Content: View>: View {
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) { TopLine() }
+        // Once the words move up over the hole, it steps back behind them.
+        .background {
+            look.ground.opacity(scrolled ? 0.82 : 0).ignoresSafeArea()
+                .animation(.easeOut(duration: 0.3), value: scrolled)
+        }
     }
 }
 

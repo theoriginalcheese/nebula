@@ -39,8 +39,8 @@ struct StudioSky: View {
             let small = box.size.width < 220
             // Up in the corner, clear of the words.
             let tall = box.size.height > 220
-            let radius = Float(faint ? 7 : small ? 8 : tall ? 13 : 12)
-            let centre = CGPoint(x: Double(wide) * (faint ? 0.88 : small ? 0.87 : 0.85), y: faint || small ? 16 : tall ? 28 : 25)
+            let radius = Float(faint ? 7 : small ? 7 : tall ? 13 : 12)
+            let centre = CGPoint(x: Double(wide) * (faint ? 0.88 : small ? 0.87 : 0.85), y: small ? 12 : faint ? 16 : tall ? 28 : 25)
             ZStack {
                 PixelImage(image: HolePicture.draw(wide, high, centre: centre, radius: radius, ramp: look.ramp))
                 LinearGradient(colors: [look.ground.opacity(0), look.ground.opacity(0.8)], startPoint: .center, endPoint: .bottom)
@@ -450,7 +450,7 @@ struct WeekWidgetView: View {
         let look = moment.look
         let week = moment.feed?.week ?? []
         let bars = VStack(alignment: .leading, spacing: 0) {
-            Text("Recorded this week").font(.footnote).foregroundStyle(look.ink2.color).lineLimit(1).minimumScaleFactor(0.8)
+            Text(family == .systemSmall ? "This week" : "Recorded this week").font(.footnote).foregroundStyle(look.ink2.color).lineLimit(1).minimumScaleFactor(0.8)
             Text(moment.feed == nil ? "—" : StudioFormat.hours(week.reduce(0, +)))
                 .font(.display(34)).foregroundStyle(look.ink.color).lineLimit(1).minimumScaleFactor(0.7)
                 .widgetAccentable()
@@ -504,7 +504,7 @@ struct StorageWidgetView: View {
             .gaugeStyle(.accessoryCircularCapacity)
         } else {
             VStack(alignment: .leading, spacing: 0) {
-                Text("Recording drive").font(.footnote.weight(.semibold)).foregroundStyle(look.ink.color)
+                Text("Room left").font(.footnote.weight(.semibold)).foregroundStyle(look.ink.color)
                 Spacer(minLength: 4)
                 Text(StudioFormat.bytes(session?.storageFreeBytes.map { Int64($0) }))
                     .font(.display(36)).foregroundStyle(look.ink.color).lineLimit(1).minimumScaleFactor(0.7)
