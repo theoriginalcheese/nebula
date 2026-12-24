@@ -1640,13 +1640,48 @@ class NebulaHost:
     def _toggle_pause(self):
         self._transport("pause")
 
-    def _transport(self, action):
+    def remote_command(self, action, timeout=8.0):
+        """One verb from the phone, on the same path as the card's buttons.
+
+        The buttons toggle; a phone's view can be seconds old, so each verb
+        names the state it expects and a mismatch does nothing.
+        """
+        if action == "replay":
+            if not self.replay or not self.replay.armed:
+                return {"ok": False, "problem": "The replay buffer isn't running."}
+            saved = self.replay.save()
+            return {"ok": bool(saved), "outcome": "Replay saved." if saved else None,
+                    "problem": None if saved else "OBS would not save the replay."}
+        verb, want = {
+            "start": ("record", ("idle",)),
+            "stop": ("stop", ("recording", "paused")),
+            "pause": ("pause", ("recording",)),
+            "resume": ("pause", ("paused",)),
+        }[action]
+        box = {"problem": "Nebula is still working on that."}
+        finished = threading.Event()
+
+        def done(result):
+            box["problem"] = result.get("problem")
+            box["outcome"] = result.get("outcome")
+            finished.set()
+
+        self.call_soon(lambda: self._transport(verb, want=want, done=done))
+        finished.wait(timeout)
+        return {"ok": not box["problem"], "outcome": box.get("outcome"),
+                "problem": box["problem"]}
+
+    def _transport(self, action, want=None, done=None):
         if not self.obs:
             self._log("[Manual] Ignored %s — OBS is not connected." % action)
+            if done:
+                done({"problem": "OBS isn't connected."})
             return
         if self._transport_busy:
             self._log("[Manual] Ignored %s — another transport is still running."
                       % action)
+            if done:
+                done({"problem": "Nebula is busy with another command."})
             return
         self._transport_busy = True
         prior = self.monitor._recording_target if self.monitor else None
@@ -1661,7 +1696,14 @@ class NebulaHost:
                 status = self.obs.get_record_status()
                 recording = bool(status.get("outputActive"))
                 paused = bool(status.get("outputPaused"))
-                if action == "stop" or (action == "record" and recording):
+                state = ("paused" if paused else "recording") if recording else "idle"
+                if want is not None and state not in want:
+                    result["problem"] = {
+                        "idle": "Nothing is recording.",
+                        "paused": "The recording is already paused.",
+                        "recording": "It is already recording.",
+                    }[state]
+                elif action == "stop" or (action == "record" and recording):
                     if not recording:
                         result["outcome"] = "Nothing is recording."
                     else:
@@ -1732,6 +1774,8 @@ class NebulaHost:
                 result["problem"] = "%s: %s" % (type(exc).__name__, exc)
             finally:
                 self.call_soon(lambda r=result: self._transport_done(r))
+                if done:
+                    self.call_soon(lambda r=result: done(r))
 
         threading.Thread(target=worker, daemon=True).start()
 

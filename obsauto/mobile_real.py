@@ -18,9 +18,9 @@ Nebula's data is the classification file, through `merge_classifications` +
 an atomic replace, so a verdict survives a restart without clobbering
 another machine's additions. Thumbnails and measured lengths live in the
 app cache, never beside the recording. `clip.delete` and `clip.trim` are
-refused, and the recording controls are refused too. A pretend
-Start/Stop would put a pretend clip in the library. GetRecordStatus is
-read so a real pause or recording is not reported as the previous clip.
+refused. Start, pause, resume, stop, mark and save-replay are handed to
+the running Nebula (`phone_commands`), so its monitor knows about them; the
+phone is told what OBS reports afterwards, never what was asked for.
 """
 import hashlib
 import json
@@ -40,7 +40,8 @@ from . import session_log, settings_spec
 from .app_log import log_to_file
 from .atomic_json import write_json_atomic
 from .fsprobe import isdir_within, isfile_within
-from .mobile_agent import ALLOWED_SETTINGS, MOCK_TOKEN, MobileAgent, _ack, _error, _iso
+from . import phone_commands
+from .mobile_agent import ALLOWED_SETTINGS, MobileAgent, _ack, _error, _iso
 from .phone_state import DiskSnapshot, peer_label, peer_rows
 
 #: Nebula's own windows and the OBS it drives are never "an unknown app".
@@ -187,8 +188,12 @@ class ClassStore:
 class RealStudio(MobileAgent):
     """A MobileAgent whose state is read from this machine, not seeded."""
 
+    unlocked = ("session.start", "session.pause", "session.resume", "session.stop",
+                "session.mark", "replay.save")
+
     def __init__(self, token, disk=None, foreground=None, tailscale_status=None,
-                 clock=time.time, obs_probe=None, record_status=None):
+                 clock=time.time, obs_probe=None, record_status=None,
+                 live=None, send=None, nebula_running=None):
         super().__init__(token, [], [], [], [], None)
         self.disk = disk or DiskSnapshot()
         self.store = ClassStore(self.disk)
@@ -196,16 +201,15 @@ class RealStudio(MobileAgent):
         self._status = tailscale_status or _tailscale_status
         self._obs_probe = obs_probe or probe_obs
         self._obs_checked = (0.0, False)
-        # Tests pass a stub. Production asks OBS. The default reads nothing,
-        # so a unit test never opens the machine's real websocket.
-        if record_status == "live":
-            self._record = self._ask_obs
-        elif record_status is None:
-            self._record = lambda: None
-        else:
-            self._record = record_status
-        self._record_checked = (0.0, None)
+        # Production passes a LiveObs. The default reads nothing, so a unit
+        # test never opens the machine's real websocket.
+        self._live = live
+        self._record = record_status or (live.status if live else lambda: None)
+        self._send = send or phone_commands.send
+        self._nebula_running = nebula_running or phone_commands.nebula_running
+        self._command_lock = threading.Lock()
         self._paused_since = None
+        self._started_epoch = None
         self.host_name = ""
         self._queued = frozenset()
         self._rows_sig = None
@@ -217,8 +221,6 @@ class RealStudio(MobileAgent):
         self._fresh = set()        # exes the phone classified this run
         self._clip_cache = (0.0, [])
         self._classes = {"games": {}, "non_games": {}}
-        self._announced = {"pending": {}, "peers": None, "clips": None, "games": None,
-                           "clip_meta": None, "session": None}
         self._media = {}
         self.obs_connected = False
         self.settings = self._settings()
@@ -269,6 +271,8 @@ class RealStudio(MobileAgent):
         true and closed is false; whether OBS is *recording* is a separate
         fact this agent does not claim.
         """
+        if self._live is not None and self._live.connected:
+            return True
         stamp, last = self._obs_checked
         if stamp and now - stamp < _OBS_PROBE_TTL_S:
             return last
@@ -341,10 +345,10 @@ class RealStudio(MobileAgent):
                 free = total = None
         remaining = self._estimated_remaining(free, total)
         session = dict(self.session)
-        # This agent is not wired to OBS, so there is no scene or live output
-        # to report, and it never opens a recording on its own.
-        session.update(output={"resolution": "", "fps": 0, "encoder": ""},
-                       scene="", storageFreeBytes=free, storageTotalBytes=total,
+        output = self._live.output() if self._live else None
+        session.update(output=output or {"resolution": "", "fps": 0, "encoder": ""},
+                       scene=self._live.scene() if self._live else "",
+                       storageFreeBytes=free, storageTotalBytes=total,
                        estimatedRemaining=remaining)
         clips = getattr(self, "clips", None) or []
         try:
@@ -356,6 +360,8 @@ class RealStudio(MobileAgent):
         live = next((span for span in reversed(spans) if span.get("live")), None)
         finished = [span for span in spans if not span.get("live")]
         active = bool(obs and obs.get("active"))
+        session["replayArmed"] = bool(obs and obs.get("replay"))
+        session["highlights"] = self._marks(live) if active else []
         if active:
             name = (live or {}).get("game") or (clips[0]["game"]["name"] if clips else None)
             session["state"] = "paused" if obs.get("paused") else "recording"
@@ -372,20 +378,26 @@ class RealStudio(MobileAgent):
             else:
                 self._paused_since = None
                 session["pausedAt"] = None
-            if live and live.get("start"):
-                session["startedAt"] = _iso(datetime.fromtimestamp(live["start"], timezone.utc))
-            elif obs.get("duration") is not None:
-                # No open span (the recording was not started by this log).
-                # OBS's own output time is the clock; a missing duration stays
-                # unset so the phone shows an em dash rather than 00:00:00.
+            if obs.get("duration") is not None:
+                # OBS's own output time is the clock: it is the length of the
+                # file. The log's start is wall clock, so it counted every
+                # pause as footage. Rounding must not make the clock twitch.
                 end = self._paused_since if obs.get("paused") and self._paused_since else self._time()
+                began = end - float(obs["duration"])
+                if self._started_epoch is None or abs(began - self._started_epoch) > 1.5:
+                    self._started_epoch = began
                 session["startedAt"] = _iso(datetime.fromtimestamp(
-                    end - float(obs["duration"]), timezone.utc))
+                    self._started_epoch, timezone.utc))
+            elif live and live.get("start"):
+                session["startedAt"] = _iso(datetime.fromtimestamp(live["start"], timezone.utc))
             else:
+                # Unknown stays unset: an em dash, not 00:00:00.
                 session["startedAt"] = None
         else:
             self._paused_since = None
-            session["state"] = "idle"
+            self._started_epoch = None
+            # The replay buffer running with no file open is its own state.
+            session["state"] = "bufferOnly" if session["replayArmed"] else "idle"
             session["game"] = None
             session["startedAt"] = None
             session["pausedAt"] = None
@@ -433,56 +445,6 @@ class RealStudio(MobileAgent):
             "highlightCount": len(span.get("marks") or []),
             "offload": (match or {}).get("offload") or "none",
         }
-
-    def _ask_obs(self):
-        """GetRecordStatus, cached a few seconds. None when OBS is not up.
-
-        The password stays in this process. The phone receives active, paused
-        and a byte count, never a path and never the password.
-        """
-        now = self._time()
-        stamp, last = self._record_checked
-        if stamp and now - stamp < 5.0:
-            return last
-        if not self.obs_connected:
-            return None
-        cfg = self._cfg()
-        box = {}
-
-        def run():
-            client = None
-            try:
-                from .obs_client import OBSClient
-                client = OBSClient(
-                    cfg.get("obs_host") or "localhost",
-                    int(cfg.get("obs_port") or 4455),
-                    cfg.get("obs_password") or "",
-                )
-                client.connect(timeout=2)
-                status = client.get_record_status() or {}
-                box["row"] = {
-                    "active": bool(status.get("outputActive")),
-                    "paused": bool(status.get("outputPaused")),
-                    "bytes": int(status.get("outputBytes") or 0),
-                }
-                raw_duration = status.get("outputDuration")
-                if isinstance(raw_duration, (int, float)) and not isinstance(raw_duration, bool):
-                    box["row"]["duration"] = max(0.0, float(raw_duration) / 1000.0)
-            except Exception:
-                box["row"] = None
-            finally:
-                if client is not None:
-                    try:
-                        client.disconnect()
-                    except Exception:
-                        pass
-
-        worker = threading.Thread(target=run, name="nebula-obs-status", daemon=True)
-        worker.start()
-        worker.join(2.5)
-        row = box.get("row") if not worker.is_alive() else None
-        self._record_checked = (now, row)
-        return row
 
     def _estimated_remaining(self, free, total):
         """Seconds of recording the disk has left, or None.
@@ -708,9 +670,13 @@ class RealStudio(MobileAgent):
 
     # ------------------------------------------------------------- the wire
 
-    def _hello(self, mid, data):
-        self.refresh(force=True)
-        return super()._hello(mid, data)
+    def _hello(self, mid, data, link):
+        # The snapshot in this reply is what the link has been told, so anything
+        # after it is news. Pending apps are asked again: they wait on an answer.
+        link.announced = None
+        self._news(link)
+        link.announced["pending"] = {}
+        return super()._hello(mid, data, link)
 
     def snapshot(self):
         self.refresh()
@@ -947,75 +913,206 @@ class RealStudio(MobileAgent):
             write_json_atomic(path, raw, indent=2, sort_keys=True)
         self.disk.config().update(updates)
 
-    def _no_obs(self, mid, _data):
-        return [_error(mid, "obsUnavailable",
-                       "Recording control isn't connected to OBS from this agent.")]
+    # ------------------------------------------------------------- commands
 
-    _start = _pause = _resume = _stop = _mark = _replay_save = _no_obs
+    def _start(self, mid, _data):
+        return self._command(mid, "start")
+
+    def _pause(self, mid, _data):
+        return self._command(mid, "pause")
+
+    def _resume(self, mid, _data):
+        return self._command(mid, "resume")
+
+    def _stop(self, mid, data):
+        """The phone says which recording it is looking at. A view left open
+        since yesterday must not end the one running now."""
+        seen = data.get("startedAt")
+        with self._lock:
+            now = self.session.get("startedAt")
+        if isinstance(seen, str) and seen and now and abs(_epoch(seen) - _epoch(now)) > 5:
+            return [_error(mid, "stale", "That recording has already ended. Nothing was stopped.")]
+        return self._command(mid, "stop")
+
+    def _replay_save(self, mid, _data):
+        return self._command(mid, "replay")
+
+    def _command(self, mid, action):
+        with self._command_lock:
+            if self._live is None or not self._live.connected:
+                return [_error(mid, "obsUnavailable", "OBS isn't open on the PC.")]
+            try:
+                result = self._send(action, self.token)
+            except phone_commands.NotRunning:
+                result = self._without_nebula(action)
+            except Exception as exc:
+                log_to_file("[PHONE] %s: %s" % (action, type(exc).__name__))
+                result = {"problem": "Nebula didn't answer. Check the PC."}
+            self._live.sample()
+        log_to_file("[PHONE] %s: %s" % (action, result.get("problem") or result.get("outcome")))
+        with self._lock:
+            self.session = self._real_session()
+            view = self.session_view()
+        self.wake_links()
+        if result.get("problem"):
+            return [_error(mid, "refused", result["problem"]), self._event("session", view)]
+        return [_ack(mid, {"outcome": result.get("outcome")}), self._event("session", view)]
+
+    def _without_nebula(self, action):
+        """Straight to OBS, only when there is no Nebula to be surprised by it."""
+        if self._nebula_running():
+            return {"problem": "Restart Nebula on the PC to control it from here."}
+        if action == "start":
+            return {"problem": "Nebula isn't open on the PC, so nothing can start."}
+        row = self._live.status() or {}
+        if action == "replay":
+            if not row.get("replay"):
+                return {"problem": "The replay buffer isn't running."}
+            verb, outcome = "SaveReplayBuffer", "Replay saved."
+        elif not row.get("active"):
+            return {"problem": "Nothing is recording."}
+        elif action == "pause":
+            if row.get("paused"):
+                return {"outcome": "Already paused."}
+            verb, outcome = "PauseRecord", "Recording paused."
+        elif action == "resume":
+            if not row.get("paused"):
+                return {"outcome": "Already recording."}
+            verb, outcome = "ResumeRecord", "Recording resumed."
+        else:
+            verb, outcome = "StopRecord", "Recording stopped."
+        try:
+            self._live.call(verb)
+        except Exception as exc:
+            return {"problem": str(exc) or "OBS refused that."}
+        return {"outcome": outcome}
+
+    def _mark(self, mid, _data):
+        """A mark on the running recording: the same line in sessions.jsonl the
+        desktop writes, plus a real chapter where OBS and the container allow."""
+        with self._lock:
+            session = self.session
+            if session["state"] not in ("recording", "paused"):
+                return [_error(mid, "invalid", "Nothing is recording.")]
+            row = {"ts": self._time(), "type": "mark"}
+            if session.get("game"):
+                row["game"] = session["game"]["name"]
+            try:
+                with open(self.disk._path(session_log.LOG_NAME), "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(row, separators=(",", ":")) + "\n")
+            except OSError:
+                return [_error(mid, "refused", "The PC could not write that mark.")]
+        if self._live is not None:
+            try:
+                self._live.call("CreateRecordChapter",
+                                {"chapterName": time.strftime("%H:%M:%S")})
+            except Exception:
+                pass   # older OBS or a plain mp4; the mark itself is kept
+        with self._lock:
+            self.session = self._real_session()
+            view = self.session_view()
+        self.wake_links()
+        return [_ack(mid), self._event("session", view)]
+
+    def _marks(self, span):
+        """Marks on the open recording, at their place in the file."""
+        if not span:
+            return []
+        return [{"at": round(session_log.span_recorded_seconds(
+                    span, now=ts, window=(span.get("start") or 0, ts)), 1),
+                 "label": None, "kind": "manual"}
+                for ts in span.get("marks") or []]
+
+    # ---------------------------------------------------------------- live
+
+    def watch_stats(self, on):
+        if self._live is not None:
+            self._live.watch(on)
+
+    def stats_tick(self, link=None):
+        if self._live is None or not (link or self._own_link).stats_on:
+            return None
+        return self._event("stats", self._live.stats())
+
+    def widget_view(self):
+        with self._lock:
+            self.refresh()
+        return super().widget_view()
 
     def _stream(self, mid, _data):
         return [_ack(mid)]
 
     # ---------------------------------------------------------------- push
 
-    def poll_events(self):
-        """Unsolicited events since the last poll: a new pending app, one that
+    def poll_events(self, link=None):
+        """What this link has not been told yet: a new pending app, one that
         went away, peers that changed, clips that appeared or vanished."""
         with self._lock:
-            self.refresh(force=True)
-            events = []
-            last = self._announced
-            now_pending = {row["id"]: row for row in self.pending}
-            for pid, row in now_pending.items():
-                if pid not in last["pending"]:
-                    events.append(self._event("app.pending", row))
-            for pid in last["pending"]:
-                if pid not in now_pending:
-                    events.append(self._event("app.resolved", {"id": pid}))
-            last["pending"] = now_pending
-            if last["peers"] is not None and last["peers"] != self.peers:
-                events.append(self._event("peers", {"peers": self.peers}))
-            last["peers"] = list(self.peers)
-            ids = [row["id"] for row in self.clips]
-            if last["clips"] is not None:
-                before = set(last["clips"])
-                for row in self.clips:
-                    if row["id"] not in before:
-                        events.append(self._event("clip.added", row))
-                after = set(ids)
-                for cid in last["clips"]:
-                    if cid not in after:
-                        events.append(self._event("clip.removed", {"id": cid}))
-            last["clips"] = ids
-            marker = json.dumps([self.games, self.non_games], sort_keys=True)
-            if last["games"] is not None and last["games"] != marker:
-                events.append(self._event("games", {"games": self.games,
-                                                    "nonGames": self.non_games}))
-            last["games"] = marker
-            meta = {row["id"]: (row.get("duration"), row.get("thumbnailURL"),
-                                row.get("resolution"), row.get("fps"),
-                                row.get("encoder"), row.get("offload"))
-                    for row in self.clips}
-            if last.get("clip_meta") is not None:
-                prev = last["clip_meta"]
-                for row in self.clips:
-                    if row["id"] in prev and prev[row["id"]] != meta.get(row["id"]):
-                        events.append(self._event("clip.updated", row))
-            last["clip_meta"] = meta
-            session_sig = json.dumps({
-                "state": self.session.get("state"),
-                "game": (self.session.get("game") or {}).get("name"),
-                "startedAt": self.session.get("startedAt"),
-                "pausedAt": self.session.get("pausedAt"),
-                "bytes": self.session.get("bytesWritten"),
-                "last": self.session.get("lastSession"),
-                "obs": self.obs_connected,
-            }, sort_keys=True)
-            if last.get("session") is not None and last["session"] != session_sig:
-                events.append(self._event("session", self.session))
-                events.append(self._event("obs", {"connected": self.obs_connected}))
-            last["session"] = session_sig
-            return events
+            return self._news(link or self._own_link)
+
+    def _news(self, link):
+        """The events for `link`. The caller holds the lock."""
+        self.refresh(force=True)
+        events = []
+        if link.announced is None:
+            link.announced = {"pending": {}, "peers": None, "clips": None,
+                              "games": None, "clip_meta": None, "session": None}
+        last = link.announced
+        now_pending = {row["id"]: row for row in self.pending}
+        for pid, row in now_pending.items():
+            if pid not in last["pending"]:
+                events.append(self._event("app.pending", row))
+        for pid in last["pending"]:
+            if pid not in now_pending:
+                events.append(self._event("app.resolved", {"id": pid}))
+        last["pending"] = now_pending
+        if last["peers"] is not None and last["peers"] != self.peers:
+            events.append(self._event("peers", {"peers": self.peers}))
+        last["peers"] = list(self.peers)
+        ids = [row["id"] for row in self.clips]
+        if last["clips"] is not None:
+            before = set(last["clips"])
+            for row in self.clips:
+                if row["id"] not in before:
+                    events.append(self._event("clip.added", row))
+            after = set(ids)
+            for cid in last["clips"]:
+                if cid not in after:
+                    events.append(self._event("clip.removed", {"id": cid}))
+        last["clips"] = ids
+        marker = json.dumps([self.games, self.non_games], sort_keys=True)
+        if last["games"] is not None and last["games"] != marker:
+            events.append(self._event("games", {"games": self.games,
+                                                "nonGames": self.non_games}))
+        last["games"] = marker
+        meta = {row["id"]: (row.get("duration"), row.get("thumbnailURL"),
+                            row.get("resolution"), row.get("fps"),
+                            row.get("encoder"), row.get("offload"))
+                for row in self.clips}
+        if last.get("clip_meta") is not None:
+            prev = last["clip_meta"]
+            for row in self.clips:
+                if row["id"] in prev and prev[row["id"]] != meta.get(row["id"]):
+                    events.append(self._event("clip.updated", row))
+        last["clip_meta"] = meta
+        session_sig = json.dumps({
+            "state": self.session.get("state"),
+            "game": (self.session.get("game") or {}).get("name"),
+            "startedAt": self.session.get("startedAt"),
+            "pausedAt": self.session.get("pausedAt"),
+            "bytes": self.session.get("bytesWritten"),
+            "last": self.session.get("lastSession"),
+            "marks": len(self.session.get("highlights") or []),
+            "replay": self.session.get("replayArmed"),
+            "scene": self.session.get("scene"),
+            "output": self.session.get("output"),
+            "obs": self.obs_connected,
+        }, sort_keys=True)
+        if last.get("session") is not None and last["session"] != session_sig:
+            events.append(self._event("session", self.session))
+            events.append(self._event("obs", {"connected": self.obs_connected}))
+        last["session"] = session_sig
+        return events
 
     # --------------------------------------------------------------- media
 
@@ -1352,6 +1449,18 @@ def _game_ref(name):
 
 def build_real_agent(root=None, token=None, **kwargs):
     """The studio `python -m obsauto.mobile_agent` serves by default."""
-    token = token or os.environ.get("NEBULA_MOBILE_TOKEN") or MOCK_TOKEN
-    kwargs.setdefault("record_status", "live")
-    return RealStudio(token, disk=DiskSnapshot(root=root), **kwargs)
+    from .phone_live import LiveObs
+    disk = DiskSnapshot(root=root)
+    token = token or phone_commands.device_token(disk.config(), root)
+    studio = None
+
+    def cfg():
+        merged = dict(config_mod.DEFAULTS)
+        merged.update((k, v) for k, v in disk.config().items() if v is not None)
+        return merged
+
+    if "live" not in kwargs:
+        kwargs["live"] = LiveObs(cfg, on_change=lambda: studio and studio.wake_links())
+        kwargs["live"].start(wait=2.5)
+    studio = RealStudio(token, disk=disk, **kwargs)
+    return studio

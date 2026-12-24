@@ -261,7 +261,7 @@ with tempfile.TemporaryDirectory() as root:
     check("the recording and the folder are untouched",
           os.path.getsize(clip_path) == 2048 and os.path.isdir(os.path.join(rec, "Portal 2")))
 
-    check("build_real_agent uses the real class", isinstance(build_real_agent(root=root), RealStudio))
+    check("build_real_agent uses the real class", isinstance(build_real_agent(root=root, live=None), RealStudio))
 
 # ====================================================================== OBS probe
 def free_port():
@@ -396,7 +396,8 @@ with tempfile.TemporaryDirectory() as root:
 
         def get(path, headers=None):
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-            conn.request("GET", path, headers=headers or {})
+            conn.request("GET", path, headers={"Authorization": "Bearer " + MOCK_TOKEN,
+                                               **(headers or {})})
             reply = conn.getresponse()
             data = reply.read()
             out = (reply.status, dict(reply.getheaders()), data)

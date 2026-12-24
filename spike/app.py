@@ -4157,6 +4157,17 @@ def main():
                 log_to_file("[PHONE] agent did not start: %s" % exc)
 
         _start_phone_agent()
+
+        # Recording buttons from the phone, over loopback from the detached
+        # agent. Same rule: it may fail, it may not cost the boot.
+        try:
+            from obsauto.phone_commands import CommandServer, device_token
+            api._phone_commands = CommandServer(
+                host.remote_command, device_token(api.cfg))
+            api._phone_commands.start()
+        except Exception as exc:
+            log_to_file("[PHONE] commands did not start: %s" % exc)
+
         # Quiet machine-to-machine sync: when the tree is clean, rebase/push
         # origin/main so Alien and Strix stay aligned without opening Settings.
         # Repeats for the life of the process. Once at boot is how a commit

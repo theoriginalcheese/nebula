@@ -17,6 +17,7 @@ import os
 import re
 import socket
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 
 # Sunshine owns 47990. Configurable; this is the default that does not collide.
@@ -114,8 +115,24 @@ def _game(gid, name, source, capture, count, size, moment):
     }
 
 
+class Link:
+    """One phone's connection. Pairing, the live-tile subscription and what it
+    has already been told belong to the socket, not to the studio: with them on
+    the agent, one phone's hello unlocked every other socket, and two phones
+    took each other's events."""
+
+    def __init__(self, paired=False):
+        self.paired = paired
+        self.stats_on = False
+        self.announced = None
+        self.wake = threading.Event()
+
+
 class MobileAgent:
     """One studio the phone talks to. `handle` is the whole wire contract."""
+
+    #: Verbs that wait on another process, so they must not hold the lock.
+    unlocked = ()
 
     def __init__(self, token, games, non_games, pending, clips, foreground, now=None):
         self.token = token
@@ -125,8 +142,8 @@ class MobileAgent:
         self.clips = clips
         self.foreground = foreground
         self.clock = now or _now()
-        self.paired = False
-        self.stats_on = False
+        self._own_link = Link()   # callers that hold no socket (the tests)
+        self._links = set()
         self.streaming = False
         self.obs_connected = True
         self.session = _idle_session()
@@ -150,9 +167,35 @@ class MobileAgent:
         ]
         self._lock = threading.Lock()
 
-    def handle(self, message):
+    def handle(self, message, link=None):
+        link = link or self._own_link
+        if isinstance(message, dict) and message.get("type") in self.unlocked:
+            return self._handle(message, link)
         with self._lock:
-            return self._handle(message)
+            return self._handle(message, link)
+
+    def join(self, link):
+        with self._lock:
+            self._links.add(link)
+
+    def leave(self, link):
+        with self._lock:
+            self._links.discard(link)
+        if link.stats_on:
+            link.stats_on = False
+            self.watch_stats(False)
+
+    def wake_links(self):
+        """Something changed on the PC: push now instead of at the next poll."""
+        for link in list(self._links):
+            link.wake.set()
+
+    def watch_stats(self, on):
+        """A link opened or closed the live tiles. The mock has nothing to start."""
+
+    def authorised(self, header):
+        from obsauto.phone_commands import bearer_ok
+        return bearer_ok(header, self.token)
 
     def note_launch(self, capture):
         """PC-side game launch. Not a phone command. Used by the scripted session."""
@@ -164,19 +207,22 @@ class MobileAgent:
             self._begin(capture)
             return [self._event("session", self.session_view())]
 
-    def stats_tick(self):
+    def stats_tick(self, link=None):
         with self._lock:
-            if not self.stats_on:
+            if not (link or self._own_link).stats_on:
                 return None
             return self._event("stats", {
                 "bitrateMbps": 48.2,
                 "droppedFrames": 0,
-                "gameFps": 60,
+                "captureFps": 60,
                 "gpuTempC": 62,
+                "gpuLoad": 71,
+                "encoderLoad": 18,
+                "bytesWritten": self.session["bytesWritten"] or None,
                 "audio": {"game": 0.4, "mic": 0.0, "chat": 0.1},
             })
 
-    def _handle(self, message):
+    def _handle(self, message, link):
         if not isinstance(message, dict):
             return [_error(None, "malformed", "Message must be an object.")]
         kind = message.get("type")
@@ -187,17 +233,26 @@ class MobileAgent:
         handler = _DISPATCH.get(kind)
         if handler is None:
             return [_error(mid, "unknown", "Unknown message type.")]
-        if kind != "hello" and not self.paired:
+        if kind == "hello":
+            return self._hello(mid, data, link)
+        if kind in ("stats.subscribe", "stats.unsubscribe") and link.paired:
+            want = kind == "stats.subscribe"
+            if want != link.stats_on:
+                link.stats_on = want
+                self.watch_stats(want)
+            return [_ack(mid)]
+        if not link.paired:
             return [_error(mid, "unpaired", "Say hello before sending commands.")]
         # Resolved through the instance so a subclass (the real-state studio)
         # can override a verb without touching the table.
         return getattr(self, handler.__name__)(mid, data)
 
-    def _hello(self, mid, data):
-        if data.get("deviceToken") != self.token:
-            self.paired = False
+    def _hello(self, mid, data, link):
+        given = data.get("deviceToken")
+        if not isinstance(given, str) or not self.authorised("Bearer " + given):
+            link.paired = False
             return [_error(mid, "unauthorised", "Device token was rejected.")]
-        self.paired = True
+        link.paired = True
         return [_ack(mid), self._event("snapshot", self.snapshot())]
 
     def _start(self, mid, _data):
@@ -262,12 +317,7 @@ class MobileAgent:
         self.clips.insert(0, clip)
         return [_ack(mid), self._event("clip.added", clip)]
 
-    def _stats_on(self, mid, _data):
-        self.stats_on = True
-        return [_ack(mid)]
-
-    def _stats_off(self, mid, _data):
-        self.stats_on = False
+    def _stats_verb(self, mid, _data):
         return [_ack(mid)]
 
     def _classify(self, mid, data):
@@ -392,6 +442,7 @@ class MobileAgent:
             "storageTotalBytes": 1_000_000_000_000,
             "estimatedRemaining": 4 * 24 * 3600.0,
             "lastSession": self.session.get("lastSession"),
+            "replayArmed": capture != "record",
         }
 
     def _elapsed(self):
@@ -463,6 +514,36 @@ class MobileAgent:
         view["highlights"] = list(self.session["highlights"])
         return view
 
+    def widget_view(self):
+        """The few facts a Home Screen widget shows, in one small reply."""
+        with self._lock:
+            session = self.session_view()
+            days = [0.0] * 7
+            for game in self.games:
+                for index, value in enumerate((game.get("weekPlaytime") or [])[:7]):
+                    days[index] += value
+            host = next((row["name"] for row in self.peers if row.get("isHost")), "")
+            return {
+                "serverNow": _iso(self.clock),
+                "host": host,
+                "obs": self.obs_connected,
+                "session": session,
+                "week": days,
+                "topGames": [
+                    {"name": row["name"], "seconds": sum(row["weekPlaytime"])}
+                    for row in sorted(self.games, key=lambda g: -sum(g.get("weekPlaytime") or []))
+                    if sum(row.get("weekPlaytime") or []) > 0][:4],
+                "clips": [
+                    {key: row.get(key) for key in (
+                        "id", "game", "kind", "createdAt", "duration", "bytes", "thumbnailURL")}
+                    for row in self.clips if not row.get("writing")][:4],
+                "clipCount": len(self.clips),
+                "pending": len(self.pending),
+                "copying": sum(1 for row in self.clips
+                               if row.get("offload") == "queued" or isinstance(row.get("offload"), dict)),
+                "offloadTarget": self.settings["offload"].get("target"),
+            }
+
     def _event(self, kind, data):
         return {"type": kind, "id": None, "data": data}
 
@@ -526,25 +607,38 @@ def serve_mock(agent, host="127.0.0.1", port=0):
 
 
 _PUSH_EVERY_S = 3.0
+_STATS_EVERY_S = 1.0
+_PING_EVERY_S = 20.0
+#: What the widgets and lock-screen buttons may ask for over plain HTTP.
+#: Stop is not here: ending a recording takes the app and its confirmation.
+_HTTP_VERBS = ("session.start", "session.pause", "session.resume", "session.mark",
+               "replay.save")
 
 
 def _speak(conn, agent):
+    conn.settimeout(15)
     header = _read_header(conn)
-    if _thumb_get(header):
-        _serve_thumb(conn, agent, header)
-        return
-    if _clip_get(header):
-        _serve_clip(conn, agent, header)
+    if "websocket" not in header.lower():
+        if not agent.authorised(_header_value(header, "Authorization")):
+            _plain(conn, "401 Unauthorized")
+        elif _thumb_get(header):
+            _serve_thumb(conn, agent, header)
+        elif _clip_get(header):
+            _serve_clip(conn, agent, header)
+        else:
+            _serve_api(conn, agent, header)
         return
     _accept_websocket(conn, header)
+    # The push loop pings and iOS answers, so a phone out of range is let go.
+    conn.settimeout(75)
     lock = threading.Lock()
     done = threading.Event()
-    poll = getattr(agent, "poll_events", None)
-    if callable(poll):
-        threading.Thread(
-            target=_push_loop, args=(conn, lock, done, agent, poll),
-            name="mobile-push", daemon=True,
-        ).start()
+    link = Link()
+    agent.join(link)
+    threading.Thread(
+        target=_push_loop, args=(conn, lock, done, agent, link),
+        name="mobile-push", daemon=True,
+    ).start()
     try:
         while True:
             text = _read_text(conn, lock)
@@ -554,23 +648,65 @@ def _speak(conn, agent):
                 message = json.loads(text)
             except ValueError:
                 message = None
-            for outbound in agent.handle(message):
+            for outbound in agent.handle(message, link):
                 _send_text(conn, json.dumps(outbound), lock)
     finally:
         done.set()
+        link.wake.set()
+        agent.leave(link)
 
 
-def _push_loop(conn, lock, done, agent, poll):
-    while not done.wait(_PUSH_EVERY_S):
-        if not agent.paired:
+def _push_loop(conn, lock, done, agent, link):
+    poll = getattr(agent, "poll_events", None)
+    due = time.monotonic() + _PUSH_EVERY_S
+    ping = time.monotonic() + _PING_EVERY_S
+    while True:
+        woken = link.wake.wait(_STATS_EVERY_S)
+        link.wake.clear()
+        if done.is_set():
+            return
+        if not link.paired:
             continue
         try:
-            for outbound in poll() or ():
-                _send_text(conn, json.dumps(outbound), lock)
+            if time.monotonic() >= ping:
+                ping = time.monotonic() + _PING_EVERY_S
+                _send_raw(conn, 0x9, b"", lock)
+            row = agent.stats_tick(link)
+            if row:
+                _send_text(conn, json.dumps(row), lock)
+            if callable(poll) and (woken or time.monotonic() >= due):
+                due = time.monotonic() + _PUSH_EVERY_S
+                for outbound in poll(link) or ():
+                    _send_text(conn, json.dumps(outbound), lock)
         except OSError:
             return
         except Exception:
             continue
+
+
+def _serve_api(conn, agent, header):
+    """`GET /v1/widget` and `POST /v1/command/<verb>`, for the widgets: a
+    widget process cannot hold a websocket open."""
+    method = header.split(" ", 1)[0]
+    path = _request_path(header)
+    verb = path[len("/v1/command/"):] if path.startswith("/v1/command/") else ""
+    if method == "GET" and path == "/v1/widget":
+        _send_json(conn, "200 OK", agent.widget_view())
+    elif method == "POST" and verb in _HTTP_VERBS:
+        replies = agent.handle({"type": verb, "id": "http"}, Link(paired=True))
+        bad = next((row["data"] for row in replies if row["type"] == "error"), None)
+        body = agent.widget_view()
+        body["problem"] = bad["message"] if bad else None
+        _send_json(conn, "409 Conflict" if bad else "200 OK", body)
+    else:
+        _plain(conn, "404 Not Found")
+
+
+def _send_json(conn, status, payload):
+    body = json.dumps(payload).encode("utf-8")
+    conn.sendall(("HTTP/1.1 %s\r\nContent-Type: application/json\r\n"
+                  "Content-Length: %d\r\nCache-Control: no-store\r\n"
+                  "Connection: close\r\n\r\n" % (status, len(body))).encode("ascii") + body)
 
 
 def _read_header(conn):
@@ -678,8 +814,8 @@ def _byte_range(spec, size):
 
 
 def _plain(conn, status, extra=""):
-    conn.sendall(("HTTP/1.1 %s\r\n%sConnection: close\r\nContent-Length: 0\r\n\r\n"
-                  % (status, extra)).encode("ascii"))
+    conn.sendall(("HTTP/1.1 %s\r\nNebula-Agent: %s\r\n%sConnection: close\r\n"
+                  "Content-Length: 0\r\n\r\n" % (status, _BUILD, extra)).encode("ascii"))
 
 
 def _serve_clip(conn, agent, header):
@@ -689,6 +825,7 @@ def _serve_clip(conn, agent, header):
     a file under its recording root, or to nothing. No listing, no writing,
     and the request never supplies a path.
     """
+    conn.settimeout(120)   # a paused player reads nothing for a while
     match = _CLIP_PATH.match(_request_path(header))
     getter = getattr(agent, "clip_file", None)
     path = getter(match.group(1)) if match and callable(getter) else None
@@ -826,6 +963,7 @@ def _idle_session():
         "storageTotalBytes": 1_000_000_000_000,
         "estimatedRemaining": None,
         "lastSession": None,
+        "replayArmed": False,
     }
 
 
@@ -901,8 +1039,8 @@ _DISPATCH = {
     "session.stop": MobileAgent._stop,
     "session.mark": MobileAgent._mark,
     "replay.save": MobileAgent._replay_save,
-    "stats.subscribe": MobileAgent._stats_on,
-    "stats.unsubscribe": MobileAgent._stats_off,
+    "stats.subscribe": MobileAgent._stats_verb,
+    "stats.unsubscribe": MobileAgent._stats_verb,
     "app.classify": MobileAgent._classify,
     "app.reclassify": MobileAgent._reclassify,
     "game.setCapture": MobileAgent._set_capture,
@@ -914,8 +1052,70 @@ _DISPATCH = {
 }
 
 
+_AGENT_FILES = ("mobile_agent.py", "mobile_real.py", "phone_live.py",
+                "phone_commands.py", "phone_state.py")
+
+
+def build_stamp():
+    """Which code this agent runs. It is detached and outlives Nebula, so
+    after an update the old one would keep answering with the old code."""
+    import hashlib
+    digest = hashlib.sha256()
+    here = os.path.dirname(os.path.abspath(__file__))
+    for name in _AGENT_FILES:
+        try:
+            with open(os.path.join(here, name), "rb") as fh:
+                digest.update(fh.read())
+        except OSError:
+            digest.update(b"?")
+    return digest.hexdigest()[:12]
+
+
+_BUILD = build_stamp()
+
+
+def _running_build(host, port=None):
+    """The stamp of the agent on that port, "" for one with none, None when
+    nothing listens."""
+    import http.client
+    conn = http.client.HTTPConnection(host, port or DEFAULT_PORT, timeout=2)
+    try:
+        conn.connect()
+    except OSError:
+        return None
+    try:
+        conn.request("GET", "/v1/widget")
+        return conn.getresponse().getheader("Nebula-Agent") or ""
+    except (OSError, http.client.HTTPException):
+        return ""
+    finally:
+        conn.close()
+
+
+def _retire_agent(host):
+    """End the older detached agent, and only that: the process must own the
+    port and its command line must be this module."""
+    import psutil
+
+    from obsauto.app_log import log_to_file
+    try:
+        pids = {row.pid for row in psutil.net_connections("tcp")
+                if row.status == psutil.CONN_LISTEN and row.pid
+                and row.laddr and row.laddr.port == DEFAULT_PORT and row.laddr.ip == host}
+        for pid in pids:
+            proc = psutil.Process(pid)
+            if "obsauto.mobile_agent" not in proc.cmdline():
+                raise RuntimeError("port %d belongs to something else" % DEFAULT_PORT)
+            proc.terminate()
+            proc.wait(5)
+        return bool(pids)
+    except Exception as exc:
+        log_to_file("[PHONE] the older phone agent was left running: %s" % exc)
+        return False
+
+
 def ensure_phone_agent():
-    """Listen on the tailnet if nothing already does.
+    """Listen on the tailnet if no agent of this build already does.
 
     The phone stays on its last snapshot whenever this process is down, which
     is what left Studio PC looking offline while a game was still paused in
@@ -937,15 +1137,11 @@ def ensure_phone_agent():
     host = ips[0] if ips else None
     if not host:
         return False
-    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    probe.settimeout(0.4)
-    try:
-        probe.connect((host, DEFAULT_PORT))
+    running = _running_build(host)
+    if running == build_stamp():
         return False
-    except OSError:
-        pass
-    finally:
-        probe.close()
+    if running is not None and not _retire_agent(host):
+        return False
     flags = 0
     if sys.platform == "win32":
         flags = 0x00000008 | 0x00000200 | 0x08000000  # detached, new group, no window
@@ -1010,7 +1206,7 @@ def main(argv=None):
     _stop, port = serve_mock(agent, host, args.port)
     print("%s studio at ws://%s:%d/nebula" % (
         "Mock" if use_mock else "Real", host, port))
-    print("Token for the phone: %s" % agent.token)
+    print("Pair the phone with: python tools/pair_phone.py")
     try:
         while True:
             time.sleep(3600)

@@ -237,8 +237,9 @@ try:
         "data": {"deviceToken": MOCK_TOKEN, "appVersion": "test"},
     }))
     held_conn.recv()
-    with urllib.request.urlopen(
-        "http://127.0.0.1:%d/thumbs/clip-aaaaaaaaaaaa.jpg" % port, timeout=3
+    with urllib.request.urlopen(urllib.request.Request(
+        "http://127.0.0.1:%d/thumbs/clip-aaaaaaaaaaaa.jpg" % port,
+        headers={"Authorization": "Bearer " + MOCK_TOKEN}), timeout=3
     ) as response:
         body = response.read()
         code = response.status
@@ -256,8 +257,9 @@ bare = seed_mock()
 stop, port = serve_mock(bare)
 try:
     try:
-        urllib.request.urlopen(
-            "http://127.0.0.1:%d/files/clip/clip-aaaaaaaaaaaa" % port, timeout=3)
+        urllib.request.urlopen(urllib.request.Request(
+            "http://127.0.0.1:%d/files/clip/clip-aaaaaaaaaaaa" % port,
+            headers={"Authorization": "Bearer " + MOCK_TOKEN}), timeout=3)
         code = 200
     except urllib.error.HTTPError as exc:
         code = exc.code
