@@ -127,6 +127,12 @@ FIELDS = (
     Field("poll_interval_seconds", "Poll interval", "int", "recording",
           minimum=1, maximum=60,
           hint="Seconds between foreground-window checks."),
+    Field("idle_scene_enabled", "Paper town while idle", "bool", "recording",
+          hint="OBS shows the paper town while nothing is recording, and "
+               "switches back before a recording starts."),
+    Field("idle_scene_name", "Idle scene name", "text", "recording",
+          hint="The OBS scene Nebula makes for the paper town. Blank uses "
+               "Nebula Idle."),
 
     # ---- Instant replay (7a) ----
     Field("replay_enabled", "Instant replay", "bool", "replay",
@@ -511,4 +517,5 @@ INTERNAL_KEYS = frozenset({
     "ffmpeg_notice_dismissed",   # 7f: the one-time "install ffmpeg" row
     "dashboard_layout",          # 6.8: written by Customise, not by hand
     "dashboard_grid",            # the retired interim key
+    "appearance_accent",         # retired in 4.3.0: the scene sets the colours
 })
