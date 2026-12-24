@@ -939,6 +939,8 @@ class Monitor:
             self.log("[OBS] Giving up on stop; leaving current recording in place.")
             return False
 
+        # Taken before the wait below, which can run for seconds.
+        stopped_at = time.time()
         self._restore_display_capture()
         self.log(f"[OBS] Stopped recording ({prev_name}).")
         # Before touching the file: OBS still has it open until the output
@@ -950,7 +952,7 @@ class Monitor:
         # inflated every "hours recorded" figure downstream and, worse, meant
         # the short-clip cull below never fired on it. Wall clock stays as the
         # fallback for when OBS could not be asked.
-        elapsed = (time.time() - self._recording_started_at) if self._recording_started_at else None
+        elapsed = (stopped_at - self._recording_started_at) if self._recording_started_at else None
         if isinstance(recorded_ms, (int, float)) and recorded_ms > 0:
             elapsed = float(recorded_ms) / 1000.0
         output_path = response.get("outputPath")

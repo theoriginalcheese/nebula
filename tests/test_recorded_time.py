@@ -156,7 +156,8 @@ class StopOBS:
         self.stopped = 0
 
     def get_record_status(self):
-        return {"outputActive": True, "outputPaused": False,
+        # Drops after StopRecord, as OBS does; the monitor waits for it.
+        return {"outputActive": not self.stopped, "outputPaused": False,
                 "outputDuration": self.duration_ms, "outputBytes": 1}
 
     def stop_record(self):
@@ -174,6 +175,7 @@ def _stub_monitor(obs, min_clip, started_at):
     m._recording_started_at = started_at
     m._auto_paused = False
     m._auto_pause_reason = None
+    m._file_games = []
     m.logged = []
     m.log = m.logged.append
     return m
@@ -240,6 +242,14 @@ def test_wall_clock_is_the_fallback():
         m._stop_current_recording("Some Game")
         check("falls back to wall clock when OBS has no answer",
               85 < float(rows[-1]["duration"]) < 95, rows[-1]["duration"])
+
+        # OBS can take seconds to close a long file. That is not footage.
+        obs = StopOBS(duration_ms=None, path=clip)
+        m = _stub_monitor(obs, min_clip=15, started_at=time.time() - 90)
+        m._wait_for_output_stopped = lambda: time.sleep(1.5)
+        m._stop_current_recording("Some Game")
+        check("waiting for OBS to close the file is not counted",
+              float(rows[-1]["duration"]) < 91, rows[-1]["duration"])
     finally:
         mon.to_recycle_bin = real_recycle
         session_log.append = real_append
