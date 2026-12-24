@@ -131,6 +131,9 @@ def host(obs, monitor=None, replay=None):
     box._poll_now = lambda: None
     box.shown = 0
     box.show = lambda: setattr(box, "shown", box.shown + 1)
+    # The poll keeps the real one in step with OBS; there is no poll here.
+    box.hero_state = lambda: ("paused" if obs.active and obs.paused
+                              else "recording" if obs.active else "idle")
     box._queued = []
     box.call_soon = box._queued.append
     return box

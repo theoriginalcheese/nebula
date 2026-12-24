@@ -43,7 +43,7 @@ jobs:
       - name: Install dependencies
         run: |
           pip install --disable-pip-version-check -r requirements.txt
-          pip install --disable-pip-version-check ruff==0.16.4
+          pip install --disable-pip-version-check ruff==0.16.4 pytest==9.2.0
 
       # Nebula's real environment has ffmpeg (clip thumbnails, duration
       # probes); test_thumbs asserts it is found. Freshness avoids choco's

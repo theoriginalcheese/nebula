@@ -57,7 +57,11 @@ def check(name, passed, detail=""):
 
 
 AppWindow._poll_manual_review = lambda self: None
-app = AppWindow(load_config(), Classifier(), on_close_to_tray=lambda: None)
+# Bind all three keys whatever this PC's config says: a fresh install has no
+# toggle key, so the count below used to depend on the machine.
+_cfg = dict(load_config(), toggle_hotkey="f8", toggle_hotkey_scancode=None,
+            replay_enabled=True, replay_hotkey="f9", palette_hotkey="ctrl+k")
+app = AppWindow(_cfg, Classifier(), on_close_to_tray=lambda: None)
 app.root.withdraw()
 callback_errors = []
 app.root.report_callback_exception = lambda t, v, tb: callback_errors.append(

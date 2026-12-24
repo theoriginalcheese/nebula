@@ -1,9 +1,16 @@
-"""Call budgets for the polled bridge, OBS policies, and clip workers."""
+"""Call budgets for the polled bridge, OBS policies, and clip workers.
+
+    python tests/test_perf_calls.py      # needs pytest: pip install pytest
+"""
+import os
+import sys
 from collections import Counter
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from obsauto import audio_routes, mic_policy
 from spike import app
@@ -139,3 +146,9 @@ def test_scan_budget_and_dirty_events(tmp_path, monkeypatch):
     assert api._scan_clips.call_count == 4
     api._ensure_clips_scan(force=True)
     api._scan_clips.assert_called_with(force=True)
+
+
+if __name__ == "__main__":
+    # run_tests.py runs each file as a script; without this it would define the
+    # tests, run none of them and report a pass.
+    sys.exit(pytest.main([__file__, "-q", "-p", "no:cacheprovider"]))

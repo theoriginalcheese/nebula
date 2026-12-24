@@ -281,7 +281,7 @@ python tests/test_offload.py           # any single file runs on its own
 python tests/stress_test.py            # long stress run; nightly/manual in CI
 ```
 
-Tests need a desktop session (some open hidden windows) and ffmpeg on PATH. None need OBS.
+Tests need a desktop session (some open hidden windows), ffmpeg on PATH and `pip install pytest` (one file uses it). None need OBS.
 **`run_tests.py` refuses to start while a real Nebula is running** (exit code 2), because a
 full run beside a live recording once restarted it six times. Close Nebula first, or pass
 `--allow-live` if you're sure.

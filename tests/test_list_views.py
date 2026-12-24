@@ -11,6 +11,7 @@ worse, fail a working one. This bit twice during development; hence its own file
 """
 import os
 import sys
+import tempfile
 import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -25,7 +26,14 @@ from obsauto.classifier import Classifier
 from obsauto.config import load_config
 from obsauto.gui import AppWindow
 
-app = AppWindow(load_config(), Classifier(), on_close_to_tray=lambda: None)
+# One clip in a folder of our own: a fresh PC has no recording folder yet, and
+# a real one can take longer to scan than this test waits.
+_root = tempfile.mkdtemp(prefix="nebula-list-views-")
+os.makedirs(os.path.join(_root, "Some Game"))
+with open(os.path.join(_root, "Some Game", "2026-07-23 21-14-02.mkv"), "wb") as _f:
+    _f.write(b"x" * 4096)
+app = AppWindow(dict(load_config(), recording_root=_root), Classifier(),
+                on_close_to_tray=lambda: None)
 app.root.withdraw()
 
 callback_errors = []
