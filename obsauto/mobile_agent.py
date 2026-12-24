@@ -625,6 +625,8 @@ def _speak(conn, agent):
             _serve_thumb(conn, agent, header)
         elif _clip_get(header):
             _serve_clip(conn, agent, header)
+        elif header.startswith("GET /v1/clip/"):
+            _serve_video(conn, agent, header)
         else:
             _serve_api(conn, agent, header)
         return
@@ -832,6 +834,52 @@ def _serve_clip(conn, agent, header):
     if not path:
         _plain(conn, "404 Not Found")
         return
+    _send_file(conn, header, path)
+
+
+_VIDEO_PATH = re.compile(r"^/v1/clip/(clip-[0-9a-f]{12})/(index\.m3u8|seg(\d{5})\.ts|video\.mp4)$")
+
+
+def _serve_video(conn, agent, header):
+    """A recording as H.264: an HLS playlist, one piece of it, or one MP4."""
+    from obsauto.phone_video import Refused, playlist
+    conn.settimeout(120)
+    match = _VIDEO_PATH.match(_request_path(header))
+    getter = getattr(agent, "clip_file", None)
+    path = getter(match.group(1)) if match and callable(getter) else None
+    if not path:
+        _plain(conn, "404 Not Found")
+        return
+    clip_id, wanted = match.group(1), match.group(2)
+    try:
+        if wanted == "index.m3u8":
+            duration = agent.clip_duration(clip_id, path)
+            if not duration:
+                raise Refused("The PC couldn't read that recording's length.")
+            _send_text(conn, "application/vnd.apple.mpegurl", playlist(duration))
+        elif wanted == "video.mp4":
+            _send_file(conn, header, agent.videos.export(
+                clip_id, path, agent.clip_duration(clip_id, path)))
+        else:
+            piece = agent.videos.piece(clip_id, path, int(match.group(3)),
+                                       agent.clip_duration(clip_id, path))
+            if piece:
+                _send_file(conn, header, piece)
+            else:
+                _plain(conn, "503 Service Unavailable")
+    except Refused as exc:
+        _send_json(conn, "409 Conflict", {"problem": str(exc)})
+
+
+def _send_text(conn, kind, text):
+    body = text.encode("utf-8")
+    conn.sendall(("HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %d\r\n"
+                  "Cache-Control: no-store\r\nConnection: close\r\n\r\n"
+                  % (kind, len(body))).encode("ascii") + body)
+
+
+def _send_file(conn, header, path):
+    """One file, opened read-only, with HTTP Range support."""
     try:
         handle = open(path, "rb")
     except OSError:

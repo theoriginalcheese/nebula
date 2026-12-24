@@ -43,6 +43,7 @@ from .fsprobe import isdir_within, isfile_within
 from . import phone_commands
 from .mobile_agent import ALLOWED_SETTINGS, MobileAgent, _ack, _error, _iso
 from .phone_state import DiskSnapshot, peer_label, peer_rows
+from .phone_video import Videos
 
 #: Nebula's own windows and the OBS it drives are never "an unknown app".
 SELF_PROCESSES = frozenset((
@@ -220,6 +221,7 @@ class RealStudio(MobileAgent):
         self._pending_names = {}   # pending id -> name to file it under
         self._fresh = set()        # exes the phone classified this run
         self._clip_cache = (0.0, [])
+        self.videos = Videos()
         self._classes = {"games": {}, "non_games": {}}
         self._media = {}
         self.obs_connected = False
@@ -1162,6 +1164,16 @@ class RealStudio(MobileAgent):
                 return None
             return full
         return None
+
+    def clip_duration(self, clip_id, path):
+        """Seconds of a finished recording. One still being written has no
+        end yet, so it cannot be played or saved."""
+        from .phone_video import Refused
+        with self._lock:
+            row = next((clip for clip in self.clips if clip["id"] == clip_id), {})
+        if row.get("writing"):
+            raise Refused("That one is still being written. Try again when it's finished.")
+        return row.get("duration") or _ffprobe_duration(path)
 
     def _thumb_ready(self, clip_id):
         """True once a still is on disk, including from a previous run.
