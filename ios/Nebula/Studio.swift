@@ -161,6 +161,10 @@ struct Game: Codable, Equatable, Identifiable {
     var clipCount: Int
     var bytes: Int64
     var coverURL: String?
+    /// The point in the picture to keep in view, 0 to 1 across and down.
+    var coverFocus: [Double]?
+    /// The game's own colour, which the whole scene wears.
+    var coverColour: [Int]?
     var lastPlayed: Date?
     var weekPlaytime: [Double]
 
@@ -345,6 +349,8 @@ enum StudioJSON {
             clipCount: Int(number(data["clipCount"]) ?? 0),
             bytes: whole(data["bytes"]) ?? 0,
             coverURL: data["coverURL"] as? String,
+            coverFocus: (data["coverFocus"] as? [Any])?.compactMap { number($0) },
+            coverColour: (data["coverColour"] as? [Any])?.compactMap { number($0).map { Int($0) } },
             lastPlayed: date(data["lastPlayed"]),
             weekPlaytime: week
         )

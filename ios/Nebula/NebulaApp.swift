@@ -9,9 +9,7 @@ struct NebulaApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ToneReader(stillPref: model.prefs.still) { _ in
-                RootView()
-            }
+            RootView()
             .environmentObject(model)
             .preferredColorScheme(.dark)
             .onOpenURL { model.open($0) }
@@ -39,24 +37,28 @@ struct NebulaApp: App {
 
 struct RootView: View {
     @EnvironmentObject private var model: AppModel
-    @Environment(\.tone) private var tone
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Group {
             if model.link == .unpaired {
                 ZStack {
-                    BackgroundView(
-                        kind: model.prefs.background,
-                        seed: model.prefs.planetSeed,
-                        live: model.active && !tone.isStill && !ProcessInfo.processInfo.isLowPowerModeEnabled
-                    )
-                    ConnectionView(done: nil)
+                    Backdrop(place: .pair)
+                    ScrollView {
+                        ConnectionView(title: "Pair with your PC")
+                            .padding(.horizontal, 24)
+                            .padding(.top, 250)
+                            .padding(.bottom, 32)
+                    }
+                    .scrollIndicators(.hidden)
+                    .scrollDismissesKeyboard(.interactively)
                 }
             } else {
                 ShellView()
             }
         }
-        .background(Theme.ground.ignoresSafeArea())
+        .environment(\.calm, reduceMotion || model.prefs.still)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
         // A link from anywhere can offer a PC, so the address is always shown first.
         .alert("Pair with this PC?", isPresented: Binding(get: { model.pairOffer != nil }, set: { if !$0 { model.pairOffer = nil } }),
                presenting: model.pairOffer) { offer in

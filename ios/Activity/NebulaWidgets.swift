@@ -113,7 +113,7 @@ struct StudioWidget: Widget {
     var body: some WidgetConfiguration {
         AppIntentConfiguration(kind: "studio", intent: NebulaWidgetSettings.self, provider: StudioProvider()) { moment in
             FamilyReader { StudioWidgetView(moment: moment, family: $0) }
-                .containerBackground(for: .widget) { StudioSky(warm: moment.trust == .live && moment.feed?.session.state == "recording") }
+                .containerBackground(for: .widget) { StudioSky(moment: moment) }
                 .widgetURL(URL(string: "nebula://now"))
         }
         .configurationDisplayName("Studio")
@@ -138,7 +138,7 @@ struct WeekWidget: Widget {
     var body: some WidgetConfiguration {
         AppIntentConfiguration(kind: "week", intent: NebulaWidgetSettings.self, provider: StudioProvider()) { moment in
             FamilyReader { WeekWidgetView(moment: moment, family: $0) }
-                .containerBackground(for: .widget) { StudioSky() }
+                .containerBackground(for: .widget) { StudioSky(moment: moment, faint: true) }
                 .widgetURL(URL(string: "nebula://games"))
         }
         .configurationDisplayName("This week")
@@ -151,7 +151,7 @@ struct StorageWidget: Widget {
     var body: some WidgetConfiguration {
         AppIntentConfiguration(kind: "storage", intent: NebulaWidgetSettings.self, provider: StudioProvider()) { moment in
             FamilyReader { StorageWidgetView(moment: moment, family: $0) }
-                .containerBackground(for: .widget) { StudioSky() }
+                .containerBackground(for: .widget) { StudioSky(moment: moment) }
                 .widgetURL(URL(string: "nebula://settings/offload"))
         }
         .configurationDisplayName("Storage")

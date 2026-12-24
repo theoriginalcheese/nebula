@@ -5,71 +5,54 @@ import WidgetKit
 /// The real widgets, drawn with what the PC says now, and how to add them.
 struct WidgetsPage: View {
     @EnvironmentObject private var model: AppModel
-    @Environment(\.tone) private var tone
+    @Environment(\.look) private var look
     @State private var moment = StudioMoment(date: Date(), feed: FeedCache.load(), trust: .old)
     @State private var seen = EndpointStore.widgetLastRead
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            Text("Hold an empty spot on your Home Screen, tap Edit, then Add Widget, and search for Nebula.")
-                .font(Theme.TypeScale.body)
-                .foregroundStyle(Theme.ink2)
-                .fixedSize(horizontal: false, vertical: true)
-
-            if moment.trust != .live {
-                PrimaryPill(title: "Try again", system: "arrow.clockwise", compact: true) {
-                    Task { await look() }
-                }
-            }
+        VStack(alignment: .leading, spacing: 0) {
+            words("Hold an empty spot on your Home Screen, tap Edit, then Add Widget, and search for Nebula.")
+            if moment.trust != .live { WordButton("Try again", strong: true) { Task { await refresh() } } }
 
             shelf("Studio") {
-                tile(.systemSmall) { StudioWidgetView(moment: moment, family: .systemSmall) } ground: { StudioSky(warm: warm) }
-                tile(.systemMedium) { StudioWidgetView(moment: moment, family: .systemMedium) } ground: { StudioSky(warm: warm) }
-                tile(.systemLarge) { StudioWidgetView(moment: moment, family: .systemLarge) } ground: { StudioSky(warm: warm) }
+                tile(.systemSmall) { StudioWidgetView(moment: moment, family: .systemSmall) } ground: { StudioSky(moment: moment) }
+                tile(.systemMedium) { StudioWidgetView(moment: moment, family: .systemMedium) } ground: { StudioSky(moment: moment) }
+                tile(.systemLarge) { StudioWidgetView(moment: moment, family: .systemLarge) } ground: { StudioSky(moment: moment) }
             }
             shelf("Latest clip") {
                 tile(.systemSmall) { ClipWidgetView(moment: moment, family: .systemSmall) } ground: { ClipWidgetView.backdrop(moment) }
                 tile(.systemMedium) { ClipWidgetView(moment: moment, family: .systemMedium) } ground: { ClipWidgetView.backdrop(moment) }
             }
             shelf("This week and storage") {
-                tile(.systemSmall) { StorageWidgetView(moment: moment, family: .systemSmall) } ground: { StudioSky() }
-                tile(.systemMedium) { WeekWidgetView(moment: moment, family: .systemMedium) } ground: { StudioSky() }
-                tile(.systemSmall) { WeekWidgetView(moment: moment, family: .systemSmall) } ground: { StudioSky() }
+                tile(.systemMedium) { WeekWidgetView(moment: moment, family: .systemMedium) } ground: { StudioSky(moment: moment, faint: true) }
+                tile(.systemSmall) { StorageWidgetView(moment: moment, family: .systemSmall) } ground: { StudioSky(moment: moment) }
+                tile(.systemSmall) { WeekWidgetView(moment: moment, family: .systemSmall) } ground: { StudioSky(moment: moment, faint: true) }
             }
 
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Lock Screen and Control Center").font(Theme.TypeScale.sectionHeading).foregroundStyle(Theme.ink)
-                Text("Studio and Storage also fit under the clock on the Lock Screen. On iOS 18, Control Center has Save replay, Start, Pause and Resume, and the Action button can use them too.")
-                    .font(Theme.TypeScale.body)
-                    .foregroundStyle(Theme.ink2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            Heading("Lock Screen and Control Center").padding(.top, 36)
+            words("Studio and Storage also fit under the clock on the Lock Screen. On iOS 18, Control Center has Save replay, Start, Pause and Resume, and the Action button can use them too.")
 
-            VStack(alignment: .leading, spacing: 10) {
-                Text("If a widget says Not paired").font(Theme.TypeScale.sectionHeading).foregroundStyle(Theme.ink)
-                Text(seen.map { "Your widgets can see the PC. They last looked \(StudioFormat.relative($0, now: Date()))." }
-                    ?? "Copy the code here, hold the widget, tap Edit Widget and paste it. It holds the key to your PC, so it leaves the clipboard after two minutes.")
-                    .font(Theme.TypeScale.body)
-                    .foregroundStyle(Theme.ink2)
-                    .fixedSize(horizontal: false, vertical: true)
-                if seen == nil, let code = model.pairingCode {
-                    PrimaryPill(title: "Copy pairing code", system: "doc.on.doc", compact: true) {
-                        UIPasteboard.general.setItems([["public.utf8-plain-text": code]], options: [
-                            .localOnly: true, .expirationDate: Date().addingTimeInterval(120),
-                        ])
-                        model.toast("Copied for two minutes")
-                    }
+            Heading("If a widget says Not paired").padding(.top, 36)
+            words(seen.map { "Your widgets can see the PC. They last looked \(StudioFormat.relative($0, now: Date()))." }
+                ?? "Copy the code here, hold the widget, tap Edit Widget and paste it. It holds the key to your PC, so it leaves the clipboard after two minutes.")
+            if seen == nil, let code = model.pairingCode {
+                ActButton(title: "Copy pairing code") {
+                    UIPasteboard.general.setItems([["public.utf8-plain-text": code]], options: [
+                        .localOnly: true, .expirationDate: Date().addingTimeInterval(120),
+                    ])
+                    model.toast("Copied for two minutes")
                 }
+                .padding(.top, 16)
             }
         }
-        .padding(.horizontal, Theme.Space.headerInset)
-        .task(id: model.studio?.session.state) { await look() }
-        .refreshable { await look() }
+        .task(id: model.studio?.session.state) { await refresh() }
     }
 
-    private var warm: Bool { moment.trust == .live && moment.feed?.session.state == "recording" }
+    private func words(_ text: String) -> some View {
+        Text(text).font(.callout).foregroundStyle(look.ink2.color).fixedSize(horizontal: false, vertical: true).padding(.top, 6)
+    }
 
-    private func look() async {
+    private func refresh() async {
         seen = EndpointStore.widgetLastRead
         do {
             let feed = try await StudioLink.feed()
@@ -97,14 +80,14 @@ struct WidgetsPage: View {
         }
         let sizes: [(String, WidgetFamily)] = [("small", .systemSmall), ("medium", .systemMedium), ("large", .systemLarge)]
         for (size, family) in sizes {
-            save("studio-\(size)", tile(family) { StudioWidgetView(moment: moment, family: family) } ground: { StudioSky(warm: warm) })
+            save("studio-\(size)", tile(family) { StudioWidgetView(moment: moment, family: family) } ground: { StudioSky(moment: moment) })
             guard family != .systemLarge else { continue }
             save("clip-\(size)", tile(family) { ClipWidgetView(moment: moment, family: family) } ground: { ClipWidgetView.backdrop(moment) })
-            save("week-\(size)", tile(family) { WeekWidgetView(moment: moment, family: family) } ground: { StudioSky() })
+            save("week-\(size)", tile(family) { WeekWidgetView(moment: moment, family: family) } ground: { StudioSky(moment: moment, faint: true) })
         }
-        save("storage-small", tile(.systemSmall) { StorageWidgetView(moment: moment, family: .systemSmall) } ground: { StudioSky() })
+        save("storage-small", tile(.systemSmall) { StorageWidgetView(moment: moment, family: .systemSmall) } ground: { StudioSky(moment: moment) })
         let unpaired = StudioMoment(date: Date(), feed: nil, trust: .unpaired)
-        save("studio-unpaired", tile(.systemSmall) { StudioWidgetView(moment: unpaired, family: .systemSmall) } ground: { StudioSky() })
+        save("studio-unpaired", tile(.systemSmall) { StudioWidgetView(moment: unpaired, family: .systemSmall) } ground: { StudioSky(moment: unpaired) })
         save("lock-rectangular", StudioWidgetView(moment: moment, family: .accessoryRectangular).frame(width: 172, height: 76).background(Color.black))
         save("lock-circular", StudioWidgetView(moment: moment, family: .accessoryCircular).frame(width: 76, height: 76).background(Color.black))
         defer { try? Data().write(to: folder.appendingPathComponent("done")) }
@@ -114,13 +97,14 @@ struct WidgetsPage: View {
 
     private func shelf<Tiles: View>(_ title: String, @ViewBuilder tiles: () -> Tiles) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(title).font(Theme.TypeScale.sectionHeading).foregroundStyle(Theme.ink)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: 14) { tiles() }
-                    .padding(.horizontal, Theme.Space.screenMargin + Theme.Space.headerInset)
+            Heading(title)
+            ScrollView(.horizontal) {
+                HStack(alignment: .top, spacing: 14) { tiles() }.padding(.horizontal, 24)
             }
-            .padding(.horizontal, -(Theme.Space.screenMargin + Theme.Space.headerInset))
+            .scrollIndicators(.hidden)
+            .padding(.horizontal, -24)
         }
+        .padding(.top, 34)
     }
 
     private func tile<Content: View, Ground: View>(
@@ -140,6 +124,6 @@ struct WidgetsPage: View {
             .frame(width: size.width, height: size.height)
             .background(ground())
             .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(Theme.ink.opacity(0.12), lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(Color.white.opacity(0.12), lineWidth: 1))
     }
 }

@@ -13,6 +13,7 @@ enum StudioFormat {
             return String(format: "%.0f MB", mb.rounded())
         }
         let gb = Double(value) / 1_000_000_000
+        if gb >= 1000 { return String(format: "%.1f TB", gb / 1000) }
         if gb < 10 { return String(format: "%.1f GB", gb) }
         return String(format: "%.0f GB", gb.rounded())
     }
@@ -20,6 +21,13 @@ enum StudioFormat {
     static func clock(_ seconds: TimeInterval) -> String {
         let whole = max(0, Int(seconds.rounded(.down)))
         return String(format: "%02d:%02d:%02d", whole / 3600, (whole / 60) % 60, whole % 60)
+    }
+
+    /// The clock as the window writes it: 1:24:08, or 24:08 in the first hour.
+    static func ticking(_ seconds: TimeInterval) -> String {
+        let whole = max(0, Int(seconds.rounded(.down)))
+        let tail = String(format: "%02d:%02d", (whole / 60) % 60, whole % 60)
+        return whole >= 3600 ? "\(whole / 3600):\(tail)" : tail
     }
 
     static func spoken(_ seconds: TimeInterval) -> String {

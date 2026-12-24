@@ -1,488 +1,246 @@
 import SwiftUI
 
-enum ClipDest: Hashable {
-    case clip(String)
-    case game(String)
-}
-
-enum ClipSort: String, CaseIterable, Identifiable {
+enum ClipSort: String, CaseIterable {
     case newest = "Newest"
-    case largest = "Largest"
     case longest = "Longest"
-    case marks = "Most highlights"
+    case largest = "Largest"
+    case marks = "Most marks"
 
-    var id: String { return rawValue }
+    func sorted(_ clips: [Clip]) -> [Clip] {
+        switch self {
+        case .newest: clips.sorted { ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast) }
+        case .longest: clips.sorted { ($0.duration ?? -1) > ($1.duration ?? -1) }
+        case .largest: clips.sorted { ($0.bytes ?? -1) > ($1.bytes ?? -1) }
+        case .marks: clips.sorted { $0.highlights.count > $1.highlights.count }
+        }
+    }
 }
 
 struct ClipsView: View {
+    let open: (ClipDest) -> Void
     @EnvironmentObject private var model: AppModel
-    @Environment(\.tone) private var tone
-    var lockedGame: String?
+    @EnvironmentObject private var stage: Stage
+    @Environment(\.look) private var look
+    @Environment(\.calm) private var calm
+    @State private var recent = false
     @State private var query = ""
-    @State private var gameID: String?
-    @State private var sort: ClipSort = .newest
-    @State private var searchTask: Task<Void, Never>?
+    @State private var searching: Task<Void, Never>?
 
-    init(lockedGame: String? = nil) {
-        self.lockedGame = lockedGame
-        // A pushed per-game list starts on that game's chip but keeps the
-        // whole chip row, so the filter context is never hidden.
-        _gameID = State(initialValue: lockedGame)
-    }
+    private var folders: [Game] { (model.studio?.gamesByRecent ?? []).filter { $0.clipCount > 0 } }
+    private var chosen: Game? { folders.first { $0.id == stage.clipGame } ?? folders.first }
 
     var body: some View {
-        let clips = shownClips
-        let searching = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let isUnfilteredRoot = lockedGame == nil && gameID == nil && !searching
-
-        VStack(alignment: .leading, spacing: Theme.Space.sectionGap) {
-            searchField
-            gameFilterChips
-            if clips.isEmpty {
-                emptyState
+        Page(sky: recent ? 0.2 : 0.36) { _ in
+            Choice(options: [(false, "Folders"), (true, "Recently recorded")], chosen: recent, font: .display(22, .regular)) { next in
+                withAnimation(calm ? nil : .easeInOut(duration: 0.3)) { recent = next }
+            }
+            if recent {
+                latest
+            } else if let chosen {
+                folder(chosen)
             } else {
-                // Latest is the newest clip in the current filter, whatever
-                // the list below is sorted by. Not shown while searching.
-                if !searching, let latest = newestClip(in: clips) {
-                    latestFeaturedCard(latest)
-                }
-                if isUnfilteredRoot {
-                    byGameSection
-                } else {
-                    filteredClipsSection(clips)
-                }
+                empty
             }
         }
-        .onChange(of: query) { _, _ in scheduleSearch() }
-        .onChange(of: gameID) { _, _ in scheduleSearch() }
+        .onAppear(perform: choose)
+        .onChange(of: folders.map(\.id)) { choose() }
+        .onChange(of: query) { search() }
     }
 
-    private func newestClip(in clips: [Clip]) -> Clip? {
-        return clips.max { ($0.createdAt ?? .distantPast) < ($1.createdAt ?? .distantPast) }
+    private func choose() {
+        if !folders.contains(where: { $0.id == stage.clipGame }) { stage.clipGame = folders.first?.id }
     }
 
-    private var shownClips: [Clip] {
-        let base = model.listed ?? model.studio?.clips ?? []
-        let filtered = base.filter { clip in
-            if let activeGame = gameID, clip.game.id != activeGame {
-                return false
-            }
-            let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !q.isEmpty && model.listed == nil {
-                let matchGame = clip.game.name.localizedCaseInsensitiveContains(q)
-                let matchFile = clip.file.localizedCaseInsensitiveContains(q)
-                let matchMark = clip.highlights.contains { ($0.label ?? "").localizedCaseInsensitiveContains(q) }
-                return matchGame || matchFile || matchMark
-            }
-            return true
+    private var empty: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("No clips yet").font(.display(54)).foregroundStyle(look.ink.color)
+            Text("When a game starts, Nebula records it and files the clip in that game’s own folder.")
+                .font(.body).foregroundStyle(look.ink2.color)
         }
-
-        switch sort {
-        case .newest:
-            return filtered.sorted { ($0.createdAt ?? .distantPast) > ($1.createdAt ?? .distantPast) }
-        case .largest:
-            return filtered.sorted { ($0.bytes ?? -1) > ($1.bytes ?? -1) }
-        case .longest:
-            return filtered.sorted { ($0.duration ?? -1) > ($1.duration ?? -1) }
-        case .marks:
-            return filtered.sorted { $0.highlights.count > $1.highlights.count }
-        }
+        .padding(.top, 20)
     }
 
-    // MARK: - Search & Filter Chips (3a)
+    // MARK: - Folders
 
-    private var searchField: some View {
-        ReadingSurface(radius: Theme.Radius.searchBar, kind: .bar) {
-            HStack(spacing: Theme.Space.chipGap) {
-                Image(systemName: "magnifyingglass")
-                    .font(Theme.TypeScale.icon(16, weight: .regular))
-                    .foregroundStyle(Theme.ink2)
-
-                ZStack(alignment: .leading) {
-                    if query.isEmpty {
-                        Text("Search clips")
-                            .font(Theme.TypeScale.searchField)
-                            .foregroundStyle(Theme.ink2)
-                    }
-                    TextField("", text: $query)
-                        .font(Theme.TypeScale.searchField)
-                        .foregroundStyle(Theme.ink)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                }
-
-                if !query.isEmpty {
-                    Button {
-                        query = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(Theme.TypeScale.icon(16, weight: .regular))
-                            .foregroundStyle(tone.tertiary)
-                            .frame(width: Theme.Size.minHitTarget, height: Theme.Size.minHitTarget)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Clear search")
-                }
-            }
-            .padding(.horizontal, 14)
-            .frame(height: Theme.Size.searchHeight)
+    @ViewBuilder private func folder(_ game: Game) -> some View {
+        Text(game.name)
+            .font(.display(58))
+            .foregroundStyle(look.ink.color)
+            .lineLimit(2)
+            .minimumScaleFactor(0.55)
+            .shadow(color: look.ground.opacity(0.9), radius: 8)
+            .padding(.top, 18)
+            .accessibilityAddTraits(.isHeader)
+        Text("\(StudioFormat.count(game.clipCount, "clip")), \(StudioFormat.bytes(game.bytes)) recorded")
+            .font(.body)
+            .foregroundStyle(look.ink2.color)
+            .padding(.top, 6)
+        ActButton(title: "Open folder") { open(.folder(game.id)) }.padding(.top, 20)
+        PictureStrip(games: folders, chosen: game.id) { id in
+            if stage.clipGame == id { open(.folder(id)) } else { stage.clipGame = id }
         }
+        .padding(.top, 34)
     }
 
-    private var gameFilterChips: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: Theme.Space.chipGap) {
-                filterChip(title: "All", selected: gameID == nil) {
-                    withAnimation(tone.motion) { gameID = nil }
-                }
-                ForEach(gamesByRecent.filter { $0.clipCount > 0 || $0.id == gameID }) { game in
-                    filterChip(title: game.name, selected: gameID == game.id) {
-                        withAnimation(tone.motion) { gameID = game.id }
-                    }
-                }
-            }
-            .padding(.horizontal, 2)
+    // MARK: - Recently recorded
+
+    private var found: [Clip] {
+        let wanted = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = wanted.isEmpty ? model.studio?.clips ?? [] : model.listed ?? model.studio?.clips ?? []
+        guard !wanted.isEmpty, model.listed == nil else { return ClipSort.newest.sorted(base) }
+        return ClipSort.newest.sorted(base.filter { clip in
+            clip.game.name.localizedCaseInsensitiveContains(wanted) || clip.file.localizedCaseInsensitiveContains(wanted)
+                || clip.highlights.contains { ($0.label ?? "").localizedCaseInsensitiveContains(wanted) }
+        })
+    }
+
+    @ViewBuilder private var latest: some View {
+        HStack(spacing: 12) {
+            PixelIcon(name: "search", size: 24, bright: !query.isEmpty)
+            TextField("", text: $query, prompt: Text("Search clips").foregroundStyle(look.mute.color))
+                .font(.body)
+                .foregroundStyle(look.ink.color)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+                .accessibilityLabel("Search clips")
+            if !query.isEmpty { WordButton("Clear") { query = "" } }
+        }
+        .frame(minHeight: 52)
+        .overlay(alignment: .bottom) { Hairline() }
+        .padding(.top, 10)
+
+        let clips = found
+        if clips.isEmpty {
+            Text(query.isEmpty ? "No clips yet." : "Nothing matches that.")
+                .font(.body).foregroundStyle(look.ink2.color).padding(.top, 24)
+        }
+        LazyVStack(spacing: 0) {
+            ForEach(clips) { clip in ClipRow(clip: clip) { open(.clip(clip.id)) } }
         }
     }
 
-    private func filterChip(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(Theme.TypeScale.filterChip)
-                .foregroundStyle(selected ? Theme.ink : Theme.ink2)
-                .padding(.horizontal, 14)
-                .frame(height: Theme.Size.filterChipHeight)
-                .background(
-                    Capsule().fill(
-                        selected
-                            ? Theme.violet.opacity(0.22)
-                            : (tone.reduceTransparency ? Theme.card : Theme.glassBarBase.opacity(Theme.Opacity.searchGlassFill))
-                    )
-                )
-                .overlay(
-                    Capsule().stroke(
-                        selected ? Theme.violetLight.opacity(0.45) : Theme.ink.opacity(0.08),
-                        lineWidth: Theme.Stroke.hairline
-                    )
-                )
-                .frame(minHeight: Theme.Size.minHitTarget)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    // MARK: - Latest Featured Tray (3a: 32/26 concentric tray, 176pt tall)
-
-    private func latestFeaturedCard(_ clip: Clip) -> some View {
-        Button {
-            model.clipRoute = clip.id
-        } label: {
-            Tray(role: .featured) {
-                ZStack(alignment: .bottomLeading) {
-                    ClipStill(reference: clip.thumbnailURL, seed: stillSeed(clip.id))
-                    LinearGradient(
-                        colors: [Theme.scrimBase.opacity(0.10), Theme.scrimBase.opacity(0.92)],
-                        startPoint: UnitPoint(x: 0.5, y: 0.20),
-                        endPoint: .bottom
-                    )
-
-                    HStack {
-                        StatusChip(style: clip.writing ? .writing : .latest)
-                        Spacer()
-                        Text(clip.writing ? "—" : (clip.duration.map(shortDuration) ?? "—"))
-                            .font(Theme.TypeScale.captionTabular)
-                            .foregroundStyle(Theme.ink)
-                            .padding(.horizontal, 10)
-                            .frame(height: Theme.Size.badgeChipHeight)
-                            .background {
-                                if tone.reduceTransparency {
-                                    Capsule().fill(Theme.inkDark)
-                                } else {
-                                    Capsule().fill(.ultraThinMaterial)
-                                    Capsule().fill(Theme.glassHeroBase.opacity(Theme.Opacity.chipGlassFill))
-                                }
-                            }
-                    }
-                    .padding(12)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(clip.label)
-                            .font(Theme.TypeScale.featuredTitle)
-                            .foregroundStyle(Theme.ink)
-                            .lineLimit(1)
-
-                        HStack(spacing: 6) {
-                            if clip.locations.contains("nas") || clip.offload == .done {
-                                metaPill(
-                                    text: model.studio?.settings.offloadTarget ?? "—",
-                                    system: "checkmark",
-                                    fg: Theme.teal,
-                                    bg: Theme.teal.opacity(0.14)
-                                )
-                            } else if clip.offload.isActive {
-                                metaPill(
-                                    text: "Offloading",
-                                    system: "arrow.up",
-                                    fg: Theme.amberDeep,
-                                    bg: Theme.amberDeep.opacity(0.16)
-                                )
-                            }
-                            metaPill(
-                                text: StudioFormat.bytes(clip.bytes),
-                                system: nil,
-                                fg: Theme.inkSoft,
-                                bg: Theme.ink.opacity(0.10)
-                            )
-                            if clip.resolution.isEmpty == false {
-                                metaPill(
-                                    text: qualityLabel(clip),
-                                    system: nil,
-                                    fg: Theme.inkSoft,
-                                    bg: Theme.ink.opacity(0.10)
-                                )
-                            }
-                            if !clip.highlights.isEmpty {
-                                metaPill(
-                                    text: "\(clip.highlights.count) marks",
-                                    system: nil,
-                                    fg: Theme.violetPale,
-                                    bg: Theme.violet.opacity(0.16)
-                                )
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 14)
-                }
-                .frame(height: Theme.Size.latestClipHeight)
-            }
-        }
-        .buttonStyle(PressScaleStyle())
-    }
-
-    private func metaPill(text: String, system: String?, fg: Color, bg: Color) -> some View {
-        HStack(spacing: 4) {
-            if let system = system {
-                Image(systemName: system)
-                    .font(Theme.TypeScale.icon(10, weight: .bold))
-            }
-            Text(text)
-                .font(Theme.TypeScale.captionSemibold)
-        }
-        .foregroundStyle(fg)
-        .padding(.horizontal, 8)
-        .frame(height: Theme.Size.metaPillHeight)
-        .background(Capsule().fill(bg))
-    }
-
-    // MARK: - By Game 2-Column Cover Grid (3a)
-
-    private var byGameSection: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.gridGap) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("By game")
-                    .font(Theme.TypeScale.sectionHeading)
-                    .foregroundStyle(Theme.ink)
-                Spacer()
-                sortMenu
-            }
-            .padding(.horizontal, Theme.Space.headerInset)
-
-            let columns = [
-                GridItem(.flexible(), spacing: Theme.Space.gridGap),
-                GridItem(.flexible(), spacing: Theme.Space.gridGap),
-            ]
-            LazyVGrid(columns: columns, spacing: Theme.Space.gridGap) {
-                // Games with no recordings live on the Games tab; this grid is recordings.
-                ForEach(gamesByRecent.filter { $0.clipCount > 0 }) { game in
-                    NavigationLink(value: ClipDest.game(game.id)) {
-                        ZStack(alignment: .bottomLeading) {
-                            ClipStill(
-                                reference: game.coverURL ?? newestThumb(for: game.id),
-                                seed: stillSeed(game.id)
-                            )
-                            LinearGradient(
-                                colors: [Theme.scrimBase.opacity(0.05), Theme.scrimBase.opacity(0.90)],
-                                startPoint: UnitPoint(x: 0.5, y: 0.20),
-                                endPoint: .bottom
-                            )
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(game.name)
-                                    .font(Theme.TypeScale.controlSemibold)
-                                    .foregroundStyle(Theme.ink)
-                                    .lineLimit(1)
-                                Text("\(StudioFormat.count(game.clipCount, "clip")) · \(StudioFormat.bytes(game.bytes))")
-                                    .font(Theme.TypeScale.captionRegularTabular)
-                                    .foregroundStyle(Theme.ink2)
-                                    .lineLimit(1)
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.bottom, 10)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .frame(height: Theme.Size.gameCoverHeight)
-                        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.group, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: Theme.Radius.group, style: .continuous)
-                                .stroke(Theme.ink.opacity(0.12), lineWidth: Theme.Stroke.hairline)
-                        )
-                    }
-                    .buttonStyle(PressScaleStyle())
-                }
-            }
-        }
-    }
-
-    private var sortMenu: some View {
-        Menu {
-            ForEach(ClipSort.allCases) { item in
-                Button {
-                    sort = item
-                } label: {
-                    if sort == item {
-                        Label(item.rawValue, systemImage: "checkmark")
-                    } else {
-                        Text(item.rawValue)
-                    }
-                }
-            }
-        } label: {
-            Text("Sort")
-                .font(Theme.TypeScale.body)
-                .foregroundStyle(Theme.violetLight)
-                .frame(minWidth: Theme.Size.minHitTarget, minHeight: Theme.Size.minHitTarget, alignment: .trailing)
-        }
-    }
-
-    // MARK: - Per-Game / Filtered Clip List (§9.3)
-
-    private func filteredClipsSection(_ clips: [Clip]) -> some View {
-        VStack(alignment: .leading, spacing: Theme.Space.gridGap) {
-            HStack(alignment: .firstTextBaseline) {
-                Eyebrow(text: "\(clips.count) \(clips.count == 1 ? "clip" : "clips")", color: Theme.ink2)
-                Spacer()
-                sortMenu
-            }
-            .padding(.horizontal, Theme.Space.headerInset)
-
-            ReadingSurface(radius: Theme.Radius.group) {
-                VStack(spacing: 0) {
-                    ForEach(Array(clips.enumerated()), id: \.element.id) { index, clip in
-                        if index > 0 {
-                            GroupDivider()
-                        }
-                        Button {
-                            model.clipRoute = clip.id
-                        } label: {
-                            HStack(spacing: Theme.Space.bentoGap) {
-                                ClipStill(reference: clip.thumbnailURL, seed: stillSeed(clip.id))
-                                    .frame(width: 64, height: 36)
-                                    .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.clipThumb, style: .continuous))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: Theme.Radius.clipThumb, style: .continuous)
-                                            .stroke(Theme.ink.opacity(0.10), lineWidth: Theme.Stroke.divider)
-                                    )
-
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(clip.rowLabel)
-                                        .font(Theme.TypeScale.rowLabel)
-                                        .foregroundStyle(Theme.ink)
-                                        .lineLimit(1)
-                                    Text("\(clip.duration.map(shortDuration) ?? "—") · \(StudioFormat.bytes(clip.bytes))")
-                                        .font(Theme.TypeScale.captionRegularTabular)
-                                        .foregroundStyle(tone.tertiary)
-                                        .lineLimit(1)
-                                }
-
-                                Spacer(minLength: 4)
-                                rowStatusIcon(clip)
-                            }
-                            .frame(minHeight: Theme.Size.peerRowHeight)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 14)
-            }
-        }
-    }
-
-    @ViewBuilder private func rowStatusIcon(_ clip: Clip) -> some View {
-        if clip.writing {
-            Circle()
-                .fill(Theme.violet)
-                .frame(width: 8, height: 8)
-                .accessibilityLabel("Writing")
-        } else if clip.offload.isActive {
-            Image(systemName: "arrow.up")
-                .font(Theme.TypeScale.icon(14, weight: .semibold))
-                .foregroundStyle(Theme.amber)
-                .accessibilityLabel("Offloading")
-        } else if clip.locations.contains("nas") || clip.offload == .done {
-            Image(systemName: "checkmark")
-                .font(Theme.TypeScale.icon(14, weight: .semibold))
-                .foregroundStyle(Theme.teal)
-                .accessibilityLabel("On NAS")
-        }
-    }
-
-    // MARK: - Empty State (§9.3)
-
-    private var emptyState: some View {
-        Tray(role: .featured) {
-            ReadingSurface(radius: Theme.Radius.featuredCard) {
-                VStack(spacing: 8) {
-                    Image(systemName: "film.stack")
-                        .font(Theme.TypeScale.icon(28, weight: .light))
-                        .foregroundStyle(tone.tertiary)
-                    Text("No clips yet")
-                        .font(Theme.TypeScale.cardTitle)
-                        .foregroundStyle(Theme.ink)
-                    Text("When a game starts, Nebula records it in OBS and files the clip in that game’s own folder.")
-                        .font(Theme.TypeScale.body)
-                        .foregroundStyle(Theme.ink2)
-                        .multilineTextAlignment(.center)
-                }
-                .padding(24)
-                .frame(maxWidth: .infinity)
-            }
-        }
-    }
-
-    private var gamesByRecent: [Game] {
-        let clips = model.studio?.clips ?? []
-        return (model.studio?.games ?? []).sorted { left, right in
-            let leftDate = clips.first(where: { $0.game.id == left.id })?.createdAt ?? left.lastPlayed ?? .distantPast
-            let rightDate = clips.first(where: { $0.game.id == right.id })?.createdAt ?? right.lastPlayed ?? .distantPast
-            return leftDate > rightDate
-        }
-    }
-
-    private func newestThumb(for gameID: String) -> String? {
-        return model.studio?.clips.first(where: { $0.game.id == gameID })?.thumbnailURL
-    }
-
-    private func qualityLabel(_ clip: Clip) -> String {
-        if clip.resolution.isEmpty { return "—" }
-        let h = clip.resolution.split(separator: "x").last.map(String.init) ?? clip.resolution
-        return clip.fps > 0 ? "\(h)p\(clip.fps)" : clip.resolution
-    }
-
-    private func shortDuration(_ seconds: Double) -> String {
-        let whole = max(0, Int(seconds.rounded(.down)))
-        if whole >= 3600 { return StudioFormat.clock(seconds) }
-        return String(format: "%d:%02d", whole / 60, whole % 60)
-    }
-
-    private func scheduleSearch() {
-        searchTask?.cancel()
-        searchTask = Task { @MainActor in
+    private func search() {
+        searching?.cancel()
+        searching = Task {
             try? await Task.sleep(nanoseconds: 250_000_000)
             guard !Task.isCancelled else { return }
-            model.refreshClips(query: query, gameId: gameID)
+            model.refreshClips(query: query, gameId: nil)
         }
+    }
+}
+
+private struct ClipRow: View {
+    let clip: Clip
+    let open: () -> Void
+    @Environment(\.look) private var look
+
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 16) {
+                LitPicture(reference: clip.thumbnailURL).frame(width: 128, height: 72)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(clip.label).font(.callout.weight(.semibold)).foregroundStyle(look.ink.color)
+                    Text(clip.createdAt.map { StudioFormat.dayAndTime($0, now: Date()) } ?? clip.file)
+                        .font(.footnote).foregroundStyle(look.ink2.color)
+                    Text(clip.detail(dated: false)).font(.footnote).foregroundStyle(look.mute.color)
+                }
+                .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.vertical, 14)
+            .overlay(alignment: .bottom) { Hairline() }
+        }
+        .buttonStyle(Press())
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// The games as pictures in a row, the chosen one bigger.
+struct PictureStrip: View {
+    let games: [Game]
+    let chosen: String?
+    let pick: (String) -> Void
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.look) private var look
+    @Environment(\.calm) private var calm
+
+    var body: some View {
+        ScrollViewReader { reader in
+            ScrollView(.horizontal) {
+                HStack(alignment: .bottom, spacing: 12) {
+                    ForEach(games) { game in
+                        let on = game.id == chosen
+                        Button { pick(game.id) } label: {
+                            VStack(alignment: .leading, spacing: 8) {
+                                LitPicture(reference: game.coverURL ?? model.studio?.newestStill(of: game.id), chosen: on)
+                                    .frame(width: on ? 176 : 132, height: on ? 104 : 78)
+                                Text(game.name)
+                                    .font(.footnote.weight(on ? .semibold : .regular))
+                                    .foregroundStyle(on ? look.ink.color : look.mute.color)
+                                    .lineLimit(1)
+                                    .frame(width: on ? 176 : 132, alignment: .leading)
+                            }
+                        }
+                        .buttonStyle(Press())
+                        .id(game.id)
+                        .accessibilityLabel(game.name)
+                        .accessibilityAddTraits(on ? .isSelected : [])
+                    }
+                }
+                .padding(.horizontal, 24)
+            }
+            .scrollIndicators(.hidden)
+            .padding(.horizontal, -24)
+            .animation(calm ? nil : .easeOut(duration: 0.25), value: chosen)
+            .onChange(of: chosen) { _, id in
+                guard let id else { return }
+                withAnimation(calm ? nil : .easeOut(duration: 0.3)) { reader.scrollTo(id, anchor: .center) }
+            }
+        }
+    }
+}
+
+/// One game's recordings.
+struct FolderView: View {
+    let gameID: String
+    let back: () -> Void
+    let open: (ClipDest) -> Void
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.look) private var look
+    @State private var sort = ClipSort.newest
+
+    var body: some View {
+        let game = model.studio?.games.first { $0.id == gameID }
+        let clips = sort.sorted((model.listed ?? model.studio?.clips ?? []).filter { $0.game.id == gameID })
+        Page { _ in
+            WordButton("‹ All folders", action: back).padding(.top, -44)
+            Text(game?.name ?? clips.first?.game.name ?? "Clips")
+                .font(.display(46))
+                .foregroundStyle(look.ink.color)
+                .lineLimit(2)
+                .minimumScaleFactor(0.6)
+                .shadow(color: look.ground.opacity(0.9), radius: 8)
+                .padding(.top, 64)
+                .accessibilityAddTraits(.isHeader)
+            if let game {
+                Text("\(StudioFormat.count(game.clipCount, "clip")), \(StudioFormat.bytes(game.bytes)) recorded")
+                    .font(.callout).foregroundStyle(look.ink2.color).padding(.top, 4)
+            }
+            if clips.count > 1 {
+                Choice(options: ClipSort.allCases.map { ($0, $0.rawValue) }, chosen: sort, font: .subheadline) { sort = $0 }
+                    .padding(.top, 14)
+            }
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible())], spacing: 24) {
+                ForEach(clips) { clip in ClipTile(clip: clip) { open(.clip(clip.id)) } }
+            }
+            .padding(.top, 16)
+            if clips.isEmpty {
+                Text("Nothing here yet.").font(.body).foregroundStyle(look.ink2.color).padding(.top, 8)
+            }
+        }
+        // The first snapshot carries the newest clips only; ask for all of this game's.
+        .onAppear { model.refreshClips(query: "", gameId: gameID) }
+        .onDisappear { model.refreshClips(query: "", gameId: nil) }
     }
 }

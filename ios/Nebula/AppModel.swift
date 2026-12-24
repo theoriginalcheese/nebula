@@ -7,19 +7,13 @@ import WidgetKit
 enum PhoneTab: String, CaseIterable, Identifiable {
     case now = "Now"
     case clips = "Clips"
-    case remote = "Remote"
     case games = "Games"
+    case remote = "Remote"
 
     var id: String { rawValue }
-
-    var symbol: String {
-        switch self {
-        case .now: "record.circle"
-        case .clips: "film.stack"
-        case .remote: "play.tv"
-        case .games: "gamecontroller"
-        }
-    }
+    /// The word on screen. "Now" stays the name in links already sent out.
+    var title: String { self == .now ? "Session" : rawValue }
+    var icon: String { title.lowercased() }
 }
 
 enum SettingsRoute: String, Hashable, Identifiable {
@@ -31,13 +25,13 @@ enum SettingsRoute: String, Hashable, Identifiable {
         switch self {
         case .pc: "Studio PC"
         case .recording: "Recording"
-        case .games: "Games & detection"
+        case .games: "Games"
         case .hotkey: "Hotkey"
-        case .sync: "Game list sync"
-        case .offload: "Offload to NAS"
-        case .remote: "Remote streaming"
+        case .sync: "Game list"
+        case .offload: "Copying"
+        case .remote: "Remote"
         case .widgets: "Widgets"
-        case .appearance: "Appearance"
+        case .appearance: "Look"
         case .notifications: "Notifications"
         case .updates: "Updates"
         }
@@ -73,6 +67,7 @@ final class AppModel: ObservableObject {
     @Published var trimming = false
     @Published var requestedTab: PhoneTab?
     @Published var clipRoute: String?
+    @Published var folderRoute: String?
     @Published var settingsRoute: SettingsRoute?
     @Published var active = true
     @Published var addGame = false
@@ -131,8 +126,6 @@ final class AppModel: ObservableObject {
     /// CI screenshots pick a screen by launch environment (ios/ci/shots.sh).
     private func applyDemoLaunch() {
         let env = ProcessInfo.processInfo.environment
-        if let layout = env["NEBULA_DEMO_LAYOUT"].flatMap(NowLayout.init(rawValue:)) { prefs.nowLayout = layout }
-        if let kind = env["NEBULA_DEMO_BG"].flatMap(BackgroundKind.init(rawValue:)) { prefs.background = kind }
         guard let tab = env["NEBULA_DEMO_TAB"], !tab.isEmpty else { return }
         Task { @MainActor in
             for _ in 0..<240 where self.studio == nil && tab != "pair" { try? await Task.sleep(nanoseconds: 250_000_000) }
@@ -150,6 +143,15 @@ final class AppModel: ObservableObject {
             }
             if tab == "clip" {
                 self.clipRoute = self.studio?.clips.first?.id
+                return
+            }
+            if tab == "folder" {
+                self.folderRoute = self.studio?.clips.first?.game.id
+                return
+            }
+            if tab == "classify" {
+                self.requestedTab = .games
+                self.classifyID = self.studio?.pending.first?.id
                 return
             }
             if tab == "pair" { self.unpair() }

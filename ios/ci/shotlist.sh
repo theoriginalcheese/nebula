@@ -1,17 +1,19 @@
 studio recording
-shot 01-now-recording now
-shot 02-now-game now game
-shot 03-clips clips
+shot 01-session-recording now
+shot 02-clips clips
+shot 03-folder folder
 shot 04-clip clip
 shot 05-games games
-shot 06-remote remote
-shot 07-widgets-recording widgets
+shot 06-classify classify
+shot 07-remote remote
+shot 08-widgets-recording widgets
 widgets recording
 studio paused
-shot 08-now-paused now clips
+shot 09-session-paused now
 studio idle
-shot 09-now-idle now
-shot 10-settings settings
-shot 11-widgets-idle widgets
+shot 10-session-idle now
+shot 11-settings settings
+shot 12-settings-recording recording
+shot 13-widgets-idle widgets
 widgets idle
-shot 12-pair pair
+shot 14-pair pair

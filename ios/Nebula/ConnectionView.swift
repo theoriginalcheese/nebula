@@ -1,156 +1,49 @@
 import SwiftUI
-import UIKit
 
+/// Pairing: scan, paste, or type what the PC says.
 struct ConnectionView: View {
+    let title: String
     @EnvironmentObject private var model: AppModel
-    @Environment(\.tone) private var tone
-    var done: (() -> Void)?
-    var embedded = false
+    @Environment(\.look) private var look
 
     var body: some View {
-        if embedded {
-            form
-        } else {
-            ScrollView {
-                VStack(alignment: .leading, spacing: Theme.Space.sectionGap) {
-                    HStack {
-                        ZStack {
-                            Circle()
-                                .fill(Theme.violet.opacity(0.16))
-                                .overlay(Circle().stroke(Theme.violet.opacity(0.32), lineWidth: Theme.Stroke.hairline))
-                            NebulaMark(size: 28)
-                        }
-                        .frame(width: Theme.Size.settingsPCBadge, height: Theme.Size.settingsPCBadge)
-
-                        Spacer()
-
-                        if let done = done {
-                            Button(action: done) {
-                                Text("Done")
-                                    .font(Theme.TypeScale.controlSemibold)
-                                    .foregroundStyle(Theme.violetLight)
-                                    .frame(minWidth: Theme.Size.minHitTarget, minHeight: Theme.Size.minHitTarget)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal, Theme.Space.headerInset)
-
-                    form
-                }
-                .padding(.horizontal, Theme.Space.screenMargin)
-                .padding(.top, 24)
-                .padding(.bottom, 40)
-            }
-            .scrollDismissesKeyboard(.interactively)
-        }
-    }
-
-    private var form: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.sectionGap) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(embedded ? "Pair another PC" : "Pair with your PC")
-                    .font(embedded ? Theme.TypeScale.cardTitleLarge : Theme.TypeScale.largeTitle)
-                    .tracking(embedded ? 0 : Theme.TypeScale.largeTitleTracking)
-                    .foregroundStyle(Theme.ink)
-                Text("On the PC, run tools/pair_phone.py and point this phone’s Camera at the code. Or paste the code, or type what it says.")
-                    .font(Theme.TypeScale.body)
-                    .foregroundStyle(Theme.ink2)
-            }
-            .padding(.horizontal, embedded ? 0 : Theme.Space.headerInset)
-
+        VStack(alignment: .leading, spacing: 0) {
+            Text(title).font(.display(46)).foregroundStyle(look.ink.color).accessibilityAddTraits(.isHeader)
+            Text("On the PC, run tools/pair_phone.py and point this phone’s Camera at the code. Or copy the code and paste it here.")
+                .font(.callout)
+                .foregroundStyle(look.ink2.color)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 6)
             PasteButton(payloadType: String.self) { texts in
                 if let text = texts.first {
                     Task { @MainActor in model.offerPairing(text) }
                 }
             }
             .labelStyle(.titleAndIcon)
-            .buttonBorderShape(.capsule)
-            .tint(Theme.violet)
+            .buttonBorderShape(.roundedRectangle(radius: 6))
+            .tint(look.p2)
+            .padding(.top, 18)
 
-            Tray(role: .tile) {
-                ReadingSurface(radius: Theme.Radius.tileCard) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        fieldRow("Address", text: $model.hostField, secure: false)
-                        GroupDivider()
-                        fieldRow("Port", text: $model.portField, secure: false, keyboard: .numberPad)
-                        GroupDivider()
-                        fieldRow("Token", text: $model.tokenField, secure: true)
-                    }
-                    .padding(.horizontal, 16)
-                }
-            }
-
+            Text("Or type it in").font(.display(24)).foregroundStyle(look.ink.color).padding(.top, 28)
+            Field(name: "Address", text: $model.hostField, keyboard: .URL)
+            Field(name: "Port", text: $model.portField, keyboard: .numberPad)
+            Field(name: "Token", text: $model.tokenField, secret: true)
             if model.hasSavedToken {
                 Text("A token is already saved on this phone. Leave Token blank to keep it.")
-                    .font(Theme.TypeScale.subtitle)
-                    .foregroundStyle(tone.tertiary)
-                    .padding(.horizontal, Theme.Space.headerInset)
+                    .font(.footnote).foregroundStyle(look.mute.color).padding(.top, 10)
             }
-
             if let notice = model.notice {
-                Text(notice)
-                    .font(Theme.TypeScale.rowValue)
-                    .foregroundStyle(Theme.coralText)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: Theme.Radius.field, style: .continuous)
-                            .fill(Theme.coral.opacity(0.14))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: Theme.Radius.field, style: .continuous)
-                            .stroke(Theme.coral.opacity(0.38), lineWidth: Theme.Stroke.hairline)
-                    )
-            }
-
-            PrimaryPill(title: "Connect", system: "arrow.right") {
-                model.connectFromFields()
-            }
-
-            if model.hasSavedToken && !embedded {
-                Button(action: model.unpair) {
-                    Text("Unpair")
-                        .font(Theme.TypeScale.rowTitle)
-                        .foregroundStyle(Theme.coralSoft)
-                        .frame(maxWidth: .infinity, minHeight: Theme.Size.ghostHeight)
-                        .background(
-                            RoundedRectangle(cornerRadius: Theme.Radius.ghostPill, style: .continuous)
-                                .fill(Theme.coral.opacity(0.12))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: Theme.Radius.ghostPill, style: .continuous)
-                                .stroke(Theme.coral.opacity(0.35), lineWidth: Theme.Stroke.hairline)
-                        )
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    RecMark()
+                    Text(notice).font(.callout.weight(.medium)).foregroundStyle(look.ink.color)
                 }
-                .buttonStyle(PressScaleStyle())
+                .padding(.top, 18)
             }
-        }
-    }
-
-    private func fieldRow(
-        _ title: String,
-        text: Binding<String>,
-        secure: Bool,
-        keyboard: UIKeyboardType = .default
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Eyebrow(text: title)
-            Group {
-                if secure {
-                    SecureField("", text: text)
-                } else {
-                    TextField("", text: text)
-                        .keyboardType(keyboard)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                }
+            HStack(spacing: 26) {
+                ActButton(title: "Connect") { model.connectFromFields() }
+                if model.hasSavedToken { WordButton("Unpair") { model.unpair() } }
             }
-            .font(Theme.TypeScale.rowLabel)
-            .foregroundStyle(Theme.ink)
-            .frame(minHeight: 32)
+            .padding(.top, 24)
         }
-        .padding(.vertical, 10)
     }
 }

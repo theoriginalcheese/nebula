@@ -1,106 +1,84 @@
 import SwiftUI
 import UIKit
 
+enum ClipDest: Hashable {
+    case clip(String)
+    case folder(String)
+}
+
+/// What a page wants behind it.
+@MainActor
+final class Stage: ObservableObject {
+    @Published var clipGame: String?
+    @Published var game: String?
+}
+
 struct ShellView: View {
     @EnvironmentObject private var model: AppModel
-    @Environment(\.tone) private var tone
-    @Environment(\.scenePhase) private var scene
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.calm) private var calm
+    @StateObject private var stage = Stage()
     @State private var tab: PhoneTab = .now
-    @State private var nowPath = NavigationPath()
-    @State private var clipsPath = NavigationPath()
-    @State private var gamesPath = NavigationPath()
+    @State private var nowPath: [ClipDest] = []
+    @State private var clipsPath: [ClipDest] = []
 
     var body: some View {
-        let shouldAnimateBg = model.active
-            && !model.playback
-            && !tone.isStill
-            && !ProcessInfo.processInfo.isLowPowerModeEnabled
-            && ProcessInfo.processInfo.thermalState != .serious
-            && ProcessInfo.processInfo.thermalState != .critical
-
+        let shown = backdrop
+        let look = Look.wearing(shown.colour, recording: model.studio?.session.recording == true)
         ZStack(alignment: .bottom) {
-            BackgroundView(
-                kind: model.prefs.background,
-                seed: model.prefs.planetSeed,
-                live: shouldAnimateBg
-            )
-
-            ZStack {
-                stack(tab: .now, path: $nowPath) { NowView() }
-                stack(tab: .clips, path: $clipsPath) { ClipsView() }
-                stack(tab: .remote, path: .constant(NavigationPath())) { RemoteView() }
-                stack(tab: .games, path: $gamesPath) { GamesView() }
-            }
-            .opacity(model.link == .connecting ? Theme.Opacity.connectingDim : 1.0)
-
-            tabBar
-
-            if let toast = model.toastText {
-                ToastBanner(text: toast)
-                    .padding(.bottom, Theme.Space.contentBottomInset - 8)
-                    .transition(.opacity)
+            Backdrop(place: shown.place, reference: model.prefs.gameArt ? shown.reference : nil, focus: shown.focus, foot: shown.foot)
+            page
+                .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: 62) }
+                .opacity(model.link == .connecting ? 0.55 : 1)
+            GroundFade(edge: .bottom, solid: 78).ignoresSafeArea(edges: .bottom)
+                .opacity(model.trimming ? 0 : 1)
+            VStack(spacing: 6) {
+                if let toast = model.toastText { ToastLine(text: toast).transition(.opacity) }
+                PageBar(tab: tab, settings: model.settingsPresented, pending: model.studio?.pending.count ?? 0, pick: pick)
             }
         }
+        .environment(\.look, look)
+        .environmentObject(stage)
+        .animation(calm ? nil : .easeInOut(duration: 0.35), value: tab)
+        .animation(calm ? nil : .easeInOut(duration: 0.35), value: model.settingsPresented)
+        .animation(calm ? nil : .easeInOut(duration: 0.3), value: path)
+        .animation(calm ? nil : .easeInOut(duration: 0.2), value: model.toastText)
         .ignoresSafeArea(.keyboard, edges: .bottom)
         .onChange(of: model.requestedTab) { _, next in
-            guard let next = next else { return }
-            withAnimation(tone.motion) {
-                tab = next
-            }
+            guard let next else { return }
+            model.settingsPresented = false
+            tab = next
             model.requestedTab = nil
         }
         .onChange(of: model.clipRoute) { _, id in
-            guard let id = id else { return }
-            if tab == .now && model.requestedTab == nil {
-                nowPath.append(ClipDest.clip(id))
+            guard let id else { return }
+            model.settingsPresented = false
+            if tab == .now, model.requestedTab == nil {
+                nowPath = [.clip(id)]
             } else {
                 tab = .clips
-                clipsPath.append(ClipDest.clip(id))
+                clipsPath.append(.clip(id))
             }
             model.clipRoute = nil
         }
-        .onChange(of: tab) { _, _ in
-            model.watchStats(tab == .now && model.active)
+        .onChange(of: model.folderRoute) { _, id in
+            guard let id else { return }
+            model.settingsPresented = false
+            tab = .clips
+            clipsPath = [.folder(id)]
+            model.folderRoute = nil
         }
-        .onChange(of: scene) { _, phase in
-            model.setActive(phase == .active)
-            model.watchStats(tab == .now && phase == .active)
+        .onChange(of: watching) { _, on in model.watchStats(on) }
+        .onChange(of: phase) { _, now in
+            model.setActive(now == .active)
+            model.watchStats(watching)
         }
-        .sheet(isPresented: $model.settingsPresented) {
-            ToneReader(stillPref: model.prefs.still) { _ in
-                SettingsRoot()
-            }
-            .environmentObject(model)
-            .preferredColorScheme(.dark)
-            // One live background, the shell's. A sheet cannot see through to
-            // it, so it gets a single still frame of the same art instead of
-            // its own 20 fps renderer (and none per pushed page).
-            .presentationBackground {
-                ZStack {
-                    Theme.ground
-                    BackgroundView(
-                        kind: model.prefs.background,
-                        seed: model.prefs.planetSeed,
-                        live: false
-                    )
-                }
-            }
+        .onAppear { model.watchStats(watching) }
+        .sheet(item: Binding(get: { model.pendingApp }, set: { model.classifyID = $0?.id })) { item in
+            ClassifySheet(item: item).sheetGround(look, calm)
         }
-        .sheet(item: classifyBinding) { item in
-            ToneReader(stillPref: model.prefs.still) { _ in
-                ClassifySheet(item: item)
-            }
-            .environmentObject(model)
-            .preferredColorScheme(.dark)
-            // Large, not medium: at medium the facts, the capture choice and
-            // both answers were crushed into half a screen. Spec §9.6 allows
-            // medium only on SE-size screens; this phone is not one.
-            .presentationDetents([.large])
-            .presentationDragIndicator(.hidden)
-            .presentationBackground(Theme.clear)
-        }
-        .onAppear {
-            model.watchStats(true)
+        .sheet(isPresented: $model.addGame) {
+            AddGameSheet().sheetGround(look, calm).presentationDetents([.medium, .large])
         }
         .confirmationDialog("Stop recording?", isPresented: $model.confirmStop, titleVisibility: .visible) {
             Button("Stop recording", role: .destructive) { model.session("session.stop") }
@@ -110,389 +88,363 @@ struct ShellView: View {
         }
     }
 
-    private var classifyBinding: Binding<PendingApp?> {
-        return Binding(
-            get: { return model.pendingApp },
-            set: { model.classifyID = $0?.id }
-        )
+    private var path: [ClipDest] { tab == .now ? nowPath : tab == .clips ? clipsPath : [] }
+    private var watching: Bool { tab == .now && nowPath.isEmpty && !model.settingsPresented && phase == .active }
+
+    private func pick(_ next: PhoneTab?) {
+        guard let next else {
+            model.settingsPresented = true
+            return
+        }
+        // Pressing the page you are on goes back to its start.
+        if next == tab, !model.settingsPresented {
+            nowPath = next == .now ? [] : nowPath
+            clipsPath = next == .clips ? [] : clipsPath
+        }
+        model.settingsPresented = false
+        tab = next
     }
 
-    private func stack<Content: View>(
-        tab item: PhoneTab,
-        path: Binding<NavigationPath>,
-        @ViewBuilder content: @escaping () -> Content
-    ) -> some View {
-        NavigationStack(path: path) {
-            ScreenChrome(
-                tab: item,
-                title: item.rawValue,
-                subtitle: subtitle(item),
-                trailing: item == .games ? .add : .settings
-            ) {
-                content()
-            }
-            .navigationDestination(for: ClipDest.self) { dest in
-                switch dest {
-                case let .clip(id):
-                    ClipDetailView(id: id)
-                case let .game(id):
-                    ScreenChrome(
-                        tab: .clips,
-                        title: gameTitle(for: id),
-                        subtitle: gameSubtitle(for: id),
-                        trailing: .settings,
-                        showsBack: true
-                    ) {
-                        ClipsView(lockedGame: id)
+    private func back() {
+        if tab == .now { _ = nowPath.popLast() } else { _ = clipsPath.popLast() }
+    }
+
+    /// Clips and Games stay alive behind the rest, so they keep their place.
+    @ViewBuilder private var page: some View {
+        let settings = model.settingsPresented
+        ZStack {
+            SessionView().shown(tab == .now && nowPath.isEmpty && !settings)
+            ClipsView(open: { clipsPath.append($0) }).shown(tab == .clips && clipsPath.isEmpty && !settings)
+            GamesView().shown(tab == .games && !settings)
+            RemoteView().shown(tab == .remote && !settings)
+            if settings { SettingsView().transition(.opacity) }
+            // The folder stays under an opened clip, so going back keeps its place.
+            ForEach(path, id: \.self) { step in
+                Group {
+                    switch step {
+                    case let .clip(id): ClipDetailView(id: id, back: back)
+                    case let .folder(id): FolderView(gameID: id, back: back, open: { clipsPath.append($0) })
                     }
                 }
+                .overlay(alignment: .leading) { BackSwipe(back: back) }
+                .shown(step == path.last && !settings)
+                .transition(.opacity)
             }
         }
-        .background(ClearHostBackground())
-        .opacity(tab == item ? 1.0 : 0.0)
-        .allowsHitTesting(tab == item)
     }
 
-    private func gameTitle(for id: String) -> String {
-        return model.studio?.games.first(where: { $0.id == id })?.name ?? "Clips"
+    // MARK: - What is behind the page
+
+    private struct Behind {
+        var place: Backdrop.Place
+        var reference: String?
+        var focus = CGPoint(x: 0.5, y: 0.4)
+        var colour: [Int]?
+        var foot: CGFloat = 330
     }
 
-    private func gameSubtitle(for id: String) -> String? {
-        guard let game = model.studio?.games.first(where: { $0.id == id }) else { return nil }
-        return "\(StudioFormat.count(game.clipCount, "clip")) · \(StudioFormat.bytes(game.bytes))"
-    }
-
-    private func subtitle(_ item: PhoneTab) -> String? {
-        switch item {
-        case .now:
-            return nil
-        case .clips:
-            let clips = model.studio?.clips ?? []
-            if clips.isEmpty { return nil }
-            let games = Set(clips.map(\.game.id)).count
-            let knownBytes = clips.compactMap(\.bytes)
-            let bytesText = knownBytes.isEmpty ? "—" : StudioFormat.bytes(knownBytes.reduce(0, +))
-            return "\(StudioFormat.count(clips.count, "clip")) · \(bytesText) · \(StudioFormat.count(games, "game"))"
-        case .remote:
-            return "Moonlight · Tailscale"
-        case .games:
-            return "When a game launches: \(model.studio?.settings.launchLabel ?? "Record")"
+    private var backdrop: Behind {
+        let studio = model.studio
+        let live = studio?.session.game?.id ?? studio?.session.lastSession?.game.id
+        if model.settingsPresented { return behind(live, .settings, art: false) }
+        switch path.last {
+        case let .clip(id):
+            return behind((studio?.clips.first { $0.id == id } ?? model.listed?.first { $0.id == id })?.game.id, .clip, art: false)
+        case let .folder(id):
+            return behind(id, .folder, foot: 480)
+        case nil:
+            break
+        }
+        switch tab {
+        case .now: return behind(live, .session, foot: 330)
+        case .clips: return behind(stage.clipGame, .clips, foot: 400)
+        case .games: return behind(stage.game, .games, foot: 400)
+        case .remote: return behind(live, .remote, foot: 380)
         }
     }
 
-    private var tabBar: some View {
-        let pendingCount = model.studio?.pending.count ?? 0
-        return HStack(spacing: 0) {
-            ForEach(PhoneTab.allCases) { item in
-                let isSelected = tab == item
-                Button {
-                    withAnimation(tone.motion) {
-                        tab = item
-                    }
-                } label: {
-                    VStack(spacing: 2) {
-                        ZStack(alignment: .topTrailing) {
-                            TabGlyph(tab: item)
-                                .stroke(isSelected ? Theme.violet : tone.tertiary, lineWidth: 1.5)
-                                .frame(width: Theme.Size.tabIcon, height: Theme.Size.tabIcon)
-                            if item == .games && pendingCount > 0 {
-                                Circle()
-                                    .fill(Theme.violetLight)
-                                    .frame(width: 7, height: 7)
-                                    .offset(x: 3, y: 1)
-                            }
-                        }
-                        Text(item.rawValue)
-                            .font(Theme.TypeScale.tabLabel)
-                            .tracking(0.2)
-                            .foregroundStyle(isSelected ? Theme.ink : tone.tertiary)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: Theme.Size.minHitTarget)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(item.rawValue)
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
-            }
+    private func behind(_ id: String?, _ place: Backdrop.Place, art: Bool = true, foot: CGFloat = 330) -> Behind {
+        guard let game = model.studio?.games.first(where: { $0.id == id }) else { return Behind(place: place) }
+        var out = Behind(place: place, colour: game.coverColour, foot: foot)
+        if art {
+            out.reference = game.coverURL ?? model.studio?.newestStill(of: game.id)
+            if game.coverURL != nil, let at = game.coverFocus, at.count == 2 { out.focus = CGPoint(x: at[0], y: at[1]) }
         }
-        .padding(.horizontal, Theme.Space.tabBarInnerPad)
-        .frame(height: Theme.Size.tabBarHeight)
-        .background {
-            if tone.reduceTransparency {
-                Capsule().fill(Theme.card)
-            } else {
-                // Even glass. A thinner material lets the card underneath print
-                // through as a blob behind whichever tab happens to sit on it.
-                Capsule().fill(.thinMaterial)
-                Capsule().fill(Theme.glassBarBase.opacity(0.62))
-            }
-        }
-        .overlay {
-            Capsule().stroke(Theme.specular.opacity(tone.increaseContrast ? Theme.Opacity.highContrastHairline : 0.16), lineWidth: Theme.Stroke.hairline)
-            Capsule()
-                .stroke(Theme.specular.opacity(0.30), lineWidth: 1)
-                .mask(
-                    LinearGradient(colors: [Theme.ink, Theme.clear], startPoint: .top, endPoint: .center)
-                )
-        }
-        .shadow(color: Theme.shadow.opacity(0.50), radius: 22, x: 0, y: 12)
-        .padding(.horizontal, Theme.Space.tabBarSideInset)
-        .padding(.bottom, Theme.Space.tabBarBottomInset)
+        return out
     }
 }
 
-enum ChromeTrailing {
-    case settings
-    case add
+extension Studio {
+    func newestStill(of game: String) -> String? { clips.first { $0.game.id == game && $0.thumbnailURL != nil }?.thumbnailURL }
+
+    /// Games newest first, by their last clip or the last time they were played.
+    var gamesByRecent: [Game] {
+        var newest: [String: Date] = [:]
+        for clip in clips {
+            guard let at = clip.createdAt else { continue }
+            newest[clip.game.id] = max(newest[clip.game.id] ?? .distantPast, at)
+        }
+        func when(_ game: Game) -> Date { max(newest[game.id] ?? .distantPast, game.lastPlayed ?? .distantPast) }
+        return games.sorted {
+            let (left, right) = (when($0), when($1))
+            return left == right ? $0.name < $1.name : left > right
+        }
+    }
 }
 
-struct ScreenChrome<Content: View>: View {
+private extension View {
+    func shown(_ on: Bool) -> some View {
+        opacity(on ? 1 : 0).allowsHitTesting(on).accessibilityHidden(!on)
+    }
+}
+
+extension View {
+    /// Sheets do not inherit the page's colours, and get plain ground of their own.
+    func sheetGround(_ look: Look, _ calm: Bool) -> some View {
+        environment(\.look, look)
+            .environment(\.calm, calm)
+            .preferredColorScheme(.dark)
+            .presentationBackground(look.ground)
+            .presentationCornerRadius(12)
+    }
+}
+
+/// Swiping in from the left edge goes back, as everywhere on the phone.
+private struct BackSwipe: View {
+    let back: () -> Void
+    var body: some View {
+        Color.clear.frame(width: 18).contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 20).onEnded { if $0.translation.width > 60 { back() } })
+            .accessibilityHidden(true)
+    }
+}
+
+/// The black hole, with the game's own picture breaking up around it.
+struct Backdrop: View {
+    enum Place { case session, clips, folder, clip, games, remote, settings, pair }
+
+    let place: Place
+    var reference: String?
+    var focus = CGPoint(x: 0.5, y: 0.4)
+    var foot: CGFloat = 330
     @EnvironmentObject private var model: AppModel
-    @Environment(\.tone) private var tone
-    @Environment(\.dismiss) private var dismiss
-    let tab: PhoneTab
-    let title: String
-    let subtitle: String?
-    var trailing: ChromeTrailing = .settings
-    var showsBack: Bool = false
-    @ViewBuilder var content: () -> Content
+    @Environment(\.look) private var look
+    @Environment(\.calm) private var calm
+    @State private var picture: UIImage?
+    @State private var shown: String?
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Theme.Space.sectionGap) {
-                header
-                    .padding(.horizontal, Theme.Space.headerInset)
-
-                if model.link == .offline {
-                    statusBanner(
-                        dot: tone.tertiary,
-                        title: "\(model.studioHost) isn’t answering",
-                        detail: lastSeenText,
-                        coralTint: false
-                    )
-                } else if model.studio?.obsConnected == false {
-                    statusBanner(
-                        dot: Theme.coral,
-                        title: "OBS isn’t open on \(model.studioHost)",
-                        detail: nil,
-                        coralTint: true
-                    )
+        GeometryReader { box in
+            let pose = Self.pose(place, box.size)
+            ZStack {
+                HoleScene(pose: pose, ramp: look.ramp, moving: moving)
+                if let picture, reference != nil {
+                    Dissolve(picture: picture, focus: focus, pose: pose, foot: foot)
+                        .id("\(shown ?? "") \(place)")
+                        .transition(.opacity)
                 }
-
-                content()
             }
-            .padding(.horizontal, Theme.Space.screenMargin)
-            .padding(.top, 16)
-            .padding(.bottom, Theme.Space.contentBottomInset)
+            .animation(calm ? nil : .easeInOut(duration: 0.6), value: shown)
+            .animation(calm ? nil : .easeInOut(duration: 0.6), value: place)
         }
-        .scrollContentBackground(.hidden)
-        .background(ClearHostBackground())
-        .toolbar(.hidden, for: .navigationBar)
+        .background(look.ground)
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .task(id: "\(reference ?? "") \(model.link == .online)") {
+            guard let reference else {
+                (picture, shown) = (nil, nil)
+                return
+            }
+            let found = await StillStore.shared.picture(reference, model)
+            guard !Task.isCancelled else { return }
+            // Another game's picture must not stay up when this one has none.
+            if found != nil || shown != reference { (picture, shown) = (found, found == nil ? nil : reference) }
+        }
     }
 
-    private var header: some View {
-        HStack(alignment: .center, spacing: Theme.Space.bentoGap) {
-            if showsBack {
-                Button {
-                    dismiss()
-                } label: {
-                    GlassCircle(system: "chevron.left", size: Theme.Size.chromeButton)
-                }
-                .buttonStyle(PressScaleStyle())
-                .accessibilityLabel("Back")
+    private var moving: Bool {
+        let info = ProcessInfo.processInfo
+        return model.active && !model.playback && !calm && !info.isLowPowerModeEnabled
+            && info.thermalState != .serious && info.thermalState != .critical
+    }
+
+    static func pose(_ place: Place, _ size: CGSize) -> Pose {
+        let (x, y, r): (CGFloat, CGFloat, CGFloat) = switch place {
+        case .session: (0.36, 0.25, 62)
+        case .clips: (0.74, 0.19, 44)
+        case .folder: (0.84, 0.13, 30)
+        case .clip: (0.9, 0.1, 24)
+        case .games: (0.3, 0.2, 46)
+        case .remote: (0.5, 0.27, 66)
+        case .settings: (0.8, 0.15, 48)
+        case .pair: (0.5, 0.2, 58)
+        }
+        return Pose(x: size.width * x, y: size.height * y, radius: r)
+    }
+}
+
+/// Pixel pictures for the pages, with a word under the one you are on.
+private struct PageBar: View {
+    let tab: PhoneTab
+    let settings: Bool
+    let pending: Int
+    let pick: (PhoneTab?) -> Void
+    @Environment(\.look) private var look
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(PhoneTab.allCases) { item in
+                button(item.title, item.icon, on: !settings && tab == item, news: item == .games && pending > 0) { pick(item) }
             }
+            button("Settings", "settings", on: settings, news: false) { pick(nil) }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 62)
+    }
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(Theme.TypeScale.largeTitle)
-                    .tracking(Theme.TypeScale.largeTitleTracking)
-                    .foregroundStyle(Theme.ink)
-                    .lineLimit(1)
-
-                if tab == .games {
-                    Button {
-                        model.settingsRoute = .recording
-                        model.settingsPresented = true
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text("When a game launches:")
-                                .foregroundStyle(Theme.ink2)
-                            Text(model.studio?.settings.launchLabel ?? "Record")
-                                .foregroundStyle(Theme.ink)
-                        }
-                        .font(Theme.TypeScale.subtitle)
+    private func button(_ title: String, _ icon: String, on: Bool, news: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 5) {
+                PixelIcon(name: icon, bright: on)
+                    .overlay(alignment: .topTrailing) {
+                        if news { Rectangle().fill(look.p4).frame(width: 6, height: 6).offset(x: 5, y: -2) }
                     }
-                    .buttonStyle(.plain)
-                } else if let subtitle = subtitle {
-                    Text(subtitle)
-                        .font(Theme.TypeScale.subtitle)
-                        .foregroundStyle(Theme.ink2)
-                        .lineLimit(1)
-                }
-            }
-
-            Spacer(minLength: 4)
-
-            Button {
-                if trailing == .add {
-                    model.addGame = true
-                } else {
-                    model.settingsPresented = true
-                }
-            } label: {
-                GlassCircle(
-                    system: trailing == .add ? "plus" : "slider.horizontal.3",
-                    size: Theme.Size.chromeButton
-                )
-            }
-            .buttonStyle(PressScaleStyle())
-            .accessibilityLabel(trailing == .add ? "Add a game" : "Settings")
-        }
-    }
-
-    private var lastSeenText: String? {
-        guard let seen = model.lastSeen else { return nil }
-        return "Last seen \(StudioFormat.time(seen))"
-    }
-
-    private func statusBanner(dot: Color, title: String, detail: String?, coralTint: Bool) -> some View {
-        HStack(spacing: 10) {
-            Circle()
-                .fill(dot)
-                .frame(width: 8, height: 8)
-            VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(Theme.TypeScale.rowValue)
-                    .foregroundStyle(coralTint ? Theme.coralText : Theme.ink)
-                if let detail = detail {
-                    Text(detail)
-                        .font(Theme.TypeScale.caption)
-                        .foregroundStyle(tone.tertiary)
+                    .font(.system(size: 12, weight: on ? .semibold : .regular))
+                    .foregroundStyle(on ? look.ink.color : look.mute.color)
+                    .lineLimit(1)
+                    .padding(.bottom, 6)
+                    .overlay(alignment: .bottom) { if on { Checker().frame(height: 4) } }
+            }
+            .frame(maxWidth: .infinity, minHeight: 56)
+        }
+        .buttonStyle(Press())
+        .accessibilityLabel(news ? "\(title), \(StudioFormat.count(pending, "new app")) to sort" : title)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+private struct ToastLine: View {
+    let text: String
+    @Environment(\.look) private var look
+
+    var body: some View {
+        HStack(spacing: 10) {
+            RecMark()
+            Text(text).font(.subheadline.weight(.medium)).foregroundStyle(look.ink.color)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 11)
+        .background(look.ground, in: RoundedRectangle(cornerRadius: 6))
+        .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(look.p3.opacity(0.7), lineWidth: 1) }
+        .padding(.horizontal, 24)
+    }
+}
+
+/// One scrolling page. The first screenful sits low, under the picture.
+struct Page<Content: View>: View {
+    /// Where the words begin, as a share of the page.
+    var sky: CGFloat = 0
+    /// The first screenful is held to the bottom edge instead.
+    var anchored = false
+    @ViewBuilder var content: (CGFloat) -> Content
+    @State private var scrolled = false
+
+    var body: some View {
+        GeometryReader { box in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    if !anchored {
+                        HStack {
+                            Spacer()
+                            RecordingNote()
+                        }
+                        .frame(height: max(44, sky * box.size.height), alignment: .top)
+                    }
+                    content(box.size.height)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 24)
+                .padding(.bottom, 24)
+                .background {
+                    GeometryReader { inner in
+                        let past = inner.frame(in: .named("page")).minY < -20
+                        Color.clear.onChange(of: past) { _, now in scrolled = now }
+                    }
                 }
             }
-            Spacer()
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .background {
-            if coralTint {
-                RoundedRectangle(cornerRadius: Theme.Radius.banner, style: .continuous)
-                    .fill(Theme.coral.opacity(0.12))
-            } else if tone.reduceTransparency {
-                RoundedRectangle(cornerRadius: Theme.Radius.banner, style: .continuous)
-                    .fill(Theme.card)
-            } else {
-                RoundedRectangle(cornerRadius: Theme.Radius.banner, style: .continuous)
-                    .fill(.ultraThinMaterial)
-                RoundedRectangle(cornerRadius: Theme.Radius.banner, style: .continuous)
-                    .fill(Theme.glassBarBase.opacity(Theme.Opacity.searchGlassFill))
+            .coordinateSpace(name: "page")
+            .scrollIndicators(.hidden)
+            .scrollDismissesKeyboard(.interactively)
+            // Words fade into the ground under the phone's own clock.
+            .overlay(alignment: .top) {
+                GroundFade(edge: .top, solid: box.safeAreaInsets.top)
+                    .ignoresSafeArea(edges: .top)
+                    .opacity(scrolled ? 1 : 0)
+                    .animation(.easeOut(duration: 0.15), value: scrolled)
             }
         }
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.Radius.banner, style: .continuous)
-                .stroke(
-                    coralTint ? Theme.coral.opacity(0.35) : Theme.ink.opacity(tone.hairline),
-                    lineWidth: Theme.Stroke.hairline
-                )
-        )
+        .overlay(alignment: .top) { TopLine() }
     }
 }
 
-/// The page stacks sit in a navigation controller that paints an opaque
-/// plate. Settings is a sheet with the planet inside it, so it showed
-/// through; the tabs did not. Clearing those host views lets the one
-/// background behind the shell show on every page.
-struct ClearHostBackground: UIViewRepresentable {
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView()
-        view.backgroundColor = .clear
-        view.isOpaque = false
-        view.isUserInteractionEnabled = false
-        return view
+/// What must never scroll away: a lost PC, or a recording on another page.
+struct TopLine: View {
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.look) private var look
+
+    var body: some View {
+        if let problem {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                RecMark(paused: true)
+                Text(problem).font(.footnote.weight(.medium)).foregroundStyle(look.ink.color)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 8)
+            .background(look.ground.ignoresSafeArea(edges: .top))
+            .accessibilityElement(children: .combine)
+        }
     }
 
-    func updateUIView(_ view: UIView, context: Context) {
-        DispatchQueue.main.async {
-            var current: UIView? = view
-            for _ in 0 ..< 6 {
-                current?.backgroundColor = .clear
-                current?.isOpaque = false
-                current = current?.superview
-            }
+    private var problem: String? {
+        switch model.link {
+        case .offline:
+            guard let seen = model.lastSeen else { return "\(model.studioHost) isn’t answering." }
+            return "\(model.studioHost) isn’t answering. Last heard \(StudioFormat.relative(seen, now: Date()))."
+        case .online where model.studio?.obsConnected == false:
+            return "OBS isn’t open on \(model.studioHost)."
+        default:
+            return nil
         }
     }
 }
 
-/// The four tab marks from the design frames: 1.5 pt line, round caps, no fill.
-struct TabGlyph: Shape {
-    var tab: PhoneTab
+/// The small clock on every other page while something is recording.
+struct RecordingNote: View {
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.look) private var look
 
-    func path(in rect: CGRect) -> Path {
-        let scale = min(rect.width, rect.height) / 24.0
-        var unit = Path()
-        switch tab {
-        case .now:
-            unit.addEllipse(in: CGRect(x: 3.4, y: 3.4, width: 17.2, height: 17.2))
-            unit.addEllipse(in: CGRect(x: 9.2, y: 9.2, width: 5.6, height: 5.6))
-        case .clips:
-            unit.addRoundedRect(
-                in: CGRect(x: 3.5, y: 5, width: 17, height: 14),
-                cornerSize: CGSize(width: 2.6, height: 2.6)
-            )
-            unit.move(to: CGPoint(x: 7.6, y: 5))
-            unit.addLine(to: CGPoint(x: 7.6, y: 19))
-            unit.move(to: CGPoint(x: 16.4, y: 5))
-            unit.addLine(to: CGPoint(x: 16.4, y: 19))
-        case .remote:
-            unit.addRoundedRect(
-                in: CGRect(x: 2.8, y: 4.2, width: 18.4, height: 12.6),
-                cornerSize: CGSize(width: 2.4, height: 2.4)
-            )
-            unit.move(to: CGPoint(x: 9, y: 20.2))
-            unit.addLine(to: CGPoint(x: 15, y: 20.2))
-            unit.move(to: CGPoint(x: 12, y: 16.8))
-            unit.addLine(to: CGPoint(x: 12, y: 20.2))
-            unit.move(to: CGPoint(x: 10.6, y: 8.4))
-            unit.addLine(to: CGPoint(x: 10.6, y: 12.8))
-            unit.addLine(to: CGPoint(x: 14.4, y: 10.6))
-            unit.closeSubpath()
-        case .games:
-            unit.move(to: CGPoint(x: 7.6, y: 7.4))
-            unit.addLine(to: CGPoint(x: 16.4, y: 7.4))
-            unit.addCurve(
-                to: CGPoint(x: 20.9, y: 11.8),
-                control1: CGPoint(x: 18.9, y: 7.4),
-                control2: CGPoint(x: 20.5, y: 9.3)
-            )
-            unit.addLine(to: CGPoint(x: 21.5, y: 16))
-            unit.addCurve(
-                to: CGPoint(x: 18.5, y: 18),
-                control1: CGPoint(x: 21.8, y: 17.8),
-                control2: CGPoint(x: 19.9, y: 19)
-            )
-            unit.addLine(to: CGPoint(x: 16.3, y: 16.4))
-            unit.addQuadCurve(to: CGPoint(x: 14.9, y: 15.9), control: CGPoint(x: 15.6, y: 15.9))
-            unit.addLine(to: CGPoint(x: 9.1, y: 15.9))
-            unit.addQuadCurve(to: CGPoint(x: 7.7, y: 16.4), control: CGPoint(x: 8.4, y: 15.9))
-            unit.addLine(to: CGPoint(x: 5.5, y: 18))
-            unit.addCurve(
-                to: CGPoint(x: 2.5, y: 16),
-                control1: CGPoint(x: 4.1, y: 19),
-                control2: CGPoint(x: 2.2, y: 17.8)
-            )
-            unit.addLine(to: CGPoint(x: 3.1, y: 11.8))
-            unit.addCurve(
-                to: CGPoint(x: 7.6, y: 7.4),
-                control1: CGPoint(x: 3.5, y: 9.3),
-                control2: CGPoint(x: 5.1, y: 7.4)
-            )
-            unit.closeSubpath()
-            unit.move(to: CGPoint(x: 7.6, y: 10.2))
-            unit.addLine(to: CGPoint(x: 7.6, y: 13.4))
-            unit.move(to: CGPoint(x: 6, y: 11.8))
-            unit.addLine(to: CGPoint(x: 9.2, y: 11.8))
+    var body: some View {
+        if let session = model.studio?.session, session.recording {
+            Button { model.requestedTab = .now } label: {
+                HStack(spacing: 8) {
+                    RecMark(paused: session.state == "paused")
+                    if session.startedAt == nil {
+                        Text(session.state == "paused" ? "Paused" : "Recording")
+                    } else {
+                        TimelineView(.periodic(from: .now, by: 1)) { at in
+                            Text(StudioFormat.ticking(model.elapsed(at: at.date))).monospacedDigit()
+                        }
+                    }
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(look.ink.color)
+                .frame(minHeight: 44)
+            }
+            .buttonStyle(Press())
+            .accessibilityLabel(session.state == "paused" ? "Paused. Go to the session" : "Recording. Go to the session")
         }
-        let fitted = CGAffineTransform(translationX: rect.minX, y: rect.minY).scaledBy(x: scale, y: scale)
-        return unit.applying(fitted)
     }
 }

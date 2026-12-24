@@ -30,25 +30,27 @@ TEXT = "\n".join(open(path, encoding="utf-8").read() for path in files())
 
 for phrase in (
     "Pair with your PC",
-    "Ready when you are",
+    "No game in focus",
     "Is this a game?",
     "Stream to this phone",
     "Save part",
     "Stop recording?",
-    "Steam auto-classifies",
-    "When a game launches",
+    "Nebula knew it from Steam",
+    "When a game opens",
     "It’s a game —",
-    "Studio PC is offline",
-    "OBS isn’t connected on Studio PC",
-    "Earth",
-    "Moonrise",
-    "Solar live",
+    "isn’t answering",
+    "OBS isn’t open on",
+    "Nothing recorded yet",
+    "Moves slowly",
     "kSecClassGenericPassword",
     "session.start",
     "app.classify",
 ):
     check("ios app contains %s" % phrase, phrase in TEXT)
 
+# The app is built like the window: words on the scene, nothing of the old glass.
+check("nothing of the first look is left",
+      not any(word in TEXT for word in ("Theme.", "GlassCircle", "PrimaryPill", "ultraThinMaterial")))
 check("the phone never asks to delete or trim a recording", "clip.delete" not in TEXT and "clip.trim" not in TEXT)
 # A shared video's temporary copy, old widget pictures, the widget's cached feed.
 check("the phone only removes its own three temporary files", TEXT.count("removeItem") == 3, TEXT.count("removeItem"))
