@@ -83,7 +83,7 @@ struct SessionView: View {
 
     private var replayLength: String {
         let seconds = model.studio?.settings.replaySeconds ?? 30
-        return seconds == 60 ? "minute" : seconds > 60 ? "\(seconds / 60) minutes" : "\(seconds) seconds"
+        return seconds == 60 ? "minute" : seconds > 60 && seconds % 60 == 0 ? "\(seconds / 60) minutes" : "\(seconds) seconds"
     }
 
     /// Only what the PC has actually said; a reading it lacks is left out.

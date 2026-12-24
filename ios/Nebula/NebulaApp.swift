@@ -57,7 +57,10 @@ struct RootView: View {
                 ShellView()
             }
         }
-        .environment(\.calm, reduceMotion || model.prefs.still)
+        .environment(\.calm, reduceMotion || model.prefs.still || model.resting)
+        .onAppear(perform: rest)
+        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange).receive(on: DispatchQueue.main)) { _ in rest() }
+        .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification).receive(on: DispatchQueue.main)) { _ in rest() }
         .dynamicTypeSize(...DynamicTypeSize.accessibility2)
         // A link from anywhere can offer a PC, so the address is always shown first.
         .alert("Pair with this PC?", isPresented: Binding(get: { model.pairOffer != nil }, set: { if !$0 { model.pairOffer = nil } }),
@@ -67,5 +70,10 @@ struct RootView: View {
         } message: { offer in
             Text("\(offer.host), port \(String(offer.port)). Only continue if this code came from your own PC.")
         }
+    }
+
+    private func rest() {
+        let phone = ProcessInfo.processInfo
+        model.resting = phone.isLowPowerModeEnabled || phone.thermalState == .serious || phone.thermalState == .critical
     }
 }

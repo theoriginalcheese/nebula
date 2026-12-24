@@ -112,8 +112,8 @@ struct SettingsView: View {
 
     @ViewBuilder private func inside(_ part: Part) -> some View {
         switch part {
-        case .recording: recording.disabled(model.link != .online)
-        case .storage: storage.disabled(model.link != .online)
+        case .recording: recording.disabled(model.link != .online).opacity(model.link == .online ? 1 : 0.4)
+        case .storage: storage.disabled(model.link != .online).opacity(model.link == .online ? 1 : 0.4)
         case .pc: pc
         case .widgets: WidgetsPage().padding(.top, 8)
         case .look: appearance
@@ -255,6 +255,7 @@ private struct Stepped: View {
     let write: (Int, @escaping (Bool) -> Void) -> Void
     @Environment(\.look) private var look
     @State private var draft: Int?
+    @State private var confirmed: Int?
     @State private var sending: Task<Void, Never>?
     @State private var turn = 0
     private let step = 5
@@ -268,11 +269,15 @@ private struct Stepped: View {
                 button("+", "More", 1)
             }
         }
-        .onAppear { draft = value }
-        .onChange(of: value) { _, next in draft = next }
+        .onAppear { (draft, confirmed) = (value, value) }
+        .onChange(of: value) { _, next in
+            confirmed = next
+            // A number still being tapped in is not overwritten by an older one.
+            if sending == nil { draft = next }
+        }
         .onDisappear {
             // Leaving at once must not lose the last tap.
-            guard let waiting = sending, !waiting.isCancelled, let draft, draft != value else { return }
+            guard let waiting = sending, let draft, draft != confirmed else { return }
             waiting.cancel()
             write(draft) { _ in }
         }
@@ -310,7 +315,7 @@ private struct Stepped: View {
             guard !Task.isCancelled else { return }
             sending = nil
             write(next) { taken in
-                if !taken, mine == turn { draft = value }
+                if !taken, mine == turn { draft = confirmed }
             }
         }
     }

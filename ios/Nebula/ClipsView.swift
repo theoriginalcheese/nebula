@@ -241,6 +241,9 @@ struct FolderView: View {
         }
         // The first snapshot carries the newest clips only; ask for all of this game's.
         .onAppear { model.refreshClips(query: "", gameId: gameID) }
-        .onDisappear { model.refreshClips(query: "", gameId: nil) }
+        .onChange(of: model.link) { _, link in if link == .online { model.refreshClips(query: "", gameId: gameID) } }
+        // Something finished recording or was copied while this was open.
+        .onChange(of: game?.clipCount) { model.refreshClips(query: "", gameId: gameID) }
+        .onDisappear { model.forgetClips(of: gameID) }
     }
 }

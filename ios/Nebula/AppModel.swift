@@ -70,6 +70,8 @@ final class AppModel: ObservableObject {
     @Published var folderRoute: String?
     @Published var settingsRoute: SettingsRoute?
     @Published var active = true
+    /// Low on battery or hot: nothing needs to move.
+    @Published var resting = false
     @Published var addGame = false
     @Published var confirmStop = false
     /// A pairing code that was scanned or pasted, waiting for a yes.
@@ -91,6 +93,8 @@ final class AppModel: ObservableObject {
     private let cacheURL: URL
     private let prefsURL: URL
     private var wantsStats = false
+    private var listing = 0
+    private var listingGame: String?
     private var widgetsShow = ""
 
     init() {
@@ -320,10 +324,6 @@ final class AppModel: ObservableObject {
                 }
                 done?(false)
             case let .success(payload):
-                if type == "clips.list" {
-                    let rows = payload["clips"] as? [Any] ?? []
-                    self.listed = rows.compactMap { StudioJSON.clip($0) }
-                }
                 if saved { self.flashSaved() }
                 done?(true)
             }
@@ -450,14 +450,41 @@ final class AppModel: ObservableObject {
 
     func refreshClips(query: String, gameId: String?) {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty, gameId == nil {
+        listing += 1
+        listingGame = gameId
+        guard link == .online, !trimmed.isEmpty || gameId != nil else {
             listed = nil
             return
         }
         var data: [String: Any] = [:]
         if !trimmed.isEmpty { data["query"] = trimmed }
         if let gameId { data["gameId"] = gameId }
-        command("clips.list", data)
+        nextPage(data, [], listing)
+    }
+
+    /// A folder closing, unless another one has already asked for its own.
+    func forgetClips(of gameId: String) {
+        if listingGame == gameId { refreshClips(query: "", gameId: nil) }
+    }
+
+    /// The PC sends a long list fifty at a time.
+    private func nextPage(_ data: [String: Any], _ before: [Clip], _ mine: Int) {
+        client.send("clips.list", data: data) { [weak self] result in
+            // A newer question has been asked since; this answer is not wanted.
+            guard let self, mine == self.listing else { return }
+            switch result {
+            case let .failure(message):
+                self.toast(message)
+            case let .success(payload):
+                let rows = payload["clips"] as? [Any] ?? []
+                let clips = before + rows.compactMap { StudioJSON.clip($0) }
+                self.listed = clips
+                guard let cursor = payload["nextCursor"] as? String, !rows.isEmpty, clips.count < 5000 else { return }
+                var data = data
+                data["cursor"] = cursor
+                self.nextPage(data, clips, mine)
+            }
+        }
     }
 
     func saveReplay() {

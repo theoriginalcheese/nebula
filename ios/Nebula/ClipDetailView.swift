@@ -170,8 +170,14 @@ struct ClipDetailView: View {
                 )
             }
             .frame(height: 44)
-            .accessibilityElement(children: .contain)
+            .accessibilityElement()
             .accessibilityLabel("Position in the clip")
+            .accessibilityValue(StudioFormat.spoken(position))
+            .accessibilityAdjustableAction { way in
+                guard total > 0, !clip.writing, model.link != .offline else { return }
+                position = min(total, max(0, position + (way == .increment ? 10 : -10)))
+                player?.seek(to: CMTime(seconds: position, preferredTimescale: 600))
+            }
             HStack {
                 Text(StudioFormat.length(position))
                 Spacer()

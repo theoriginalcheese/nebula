@@ -16,7 +16,10 @@ struct StudioEndpoint: Equatable {
         parts.scheme = scheme
         parts.host = host
         parts.port = port
-        parts.path = path
+        // A question mark set as part of the path would be sent as %3F.
+        let halves = path.split(separator: "?", maxSplits: 1)
+        parts.path = String(halves[0])
+        if halves.count == 2 { parts.percentEncodedQuery = String(halves[1]) }
         return parts.url
     }
 

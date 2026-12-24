@@ -54,6 +54,8 @@ check("nothing of the first look is left",
 check("the phone never asks to delete or trim a recording", "clip.delete" not in TEXT and "clip.trim" not in TEXT)
 # A shared video's temporary copy, old widget pictures, the widget's cached feed.
 check("the phone only removes its own three temporary files", TEXT.count("removeItem") == 3, TEXT.count("removeItem"))
+# A picture's address ends in ?v=..., which must not be sent as part of its name.
+check("a query in the PC's address stays a query", "percentEncodedQuery = " in TEXT)
 check("phone preferences are not in the keychain store", "UserDefaults" not in TEXT)
 
 # Remote: the stream control opens the Moonlight app, never an App Store search,

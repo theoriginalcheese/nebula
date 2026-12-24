@@ -84,6 +84,7 @@ struct GamesView: View {
             }
             .buttonStyle(Press())
             .disabled(model.link != .online)
+            .opacity(model.link == .online ? 1 : 0.4)
             .accessibilityHint("Changes what Nebula does with this game")
             Text(facts(game))
                 .font(.callout)

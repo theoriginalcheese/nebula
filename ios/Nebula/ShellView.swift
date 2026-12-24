@@ -57,7 +57,7 @@ struct ShellView: View {
                 nowPath = [.clip(id)]
             } else {
                 tab = .clips
-                clipsPath.append(.clip(id))
+                if clipsPath.last != .clip(id) { clipsPath.append(.clip(id)) }
             }
             model.clipRoute = nil
         }
@@ -193,8 +193,20 @@ extension Studio {
 }
 
 private extension View {
-    func shown(_ on: Bool) -> some View {
-        opacity(on ? 1 : 0).allowsHitTesting(on).accessibilityHidden(!on)
+    func shown(_ on: Bool) -> some View { modifier(Shown(on: on)) }
+}
+
+/// Pages out of sight keep their place but nothing on them moves.
+private struct Shown: ViewModifier {
+    let on: Bool
+    @Environment(\.calm) private var calm
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.calm, calm || !on)
+            .opacity(on ? 1 : 0)
+            .allowsHitTesting(on)
+            .accessibilityHidden(!on)
     }
 }
 
@@ -264,9 +276,7 @@ struct Backdrop: View {
     }
 
     private var moving: Bool {
-        let info = ProcessInfo.processInfo
-        return model.active && !model.playback && !calm && !info.isLowPowerModeEnabled
-            && info.thermalState != .serious && info.thermalState != .critical
+        model.active && !model.playback && !calm
     }
 
     static func pose(_ place: Place, _ size: CGSize) -> Pose {
@@ -385,7 +395,7 @@ struct Page<Content: View>: View {
                     .animation(.easeOut(duration: 0.15), value: scrolled)
             }
         }
-        .overlay(alignment: .top) { TopLine() }
+        .safeAreaInset(edge: .top, spacing: 0) { TopLine() }
     }
 }
 
