@@ -2,9 +2,11 @@
 folder; no real recording is opened."""
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -87,6 +89,85 @@ try:
                 check(name + " is refused", True)
         videos.close()
         check("the recording itself is untouched", before == (os.path.getsize(source), os.path.getmtime(source)))
+    # Over HTTP, as the phone asks for it.
+    from obsauto import mobile_agent
+
+    class Pc:
+        videos = None
+
+        @staticmethod
+        def authorised(value):
+            return value == "Bearer good"
+
+        @staticmethod
+        def clip_file(clip_id):
+            return __file__
+
+        @staticmethod
+        def clip_duration(clip_id, path):
+            return 20.0
+
+    class Export:
+        asked = []
+
+        def export(self, clip_id, source, duration, part=None):
+            self.asked.append(part)
+            return __file__
+
+    Pc.videos = Export()
+
+    def ask(path, token="good"):
+        ours, theirs = socket.socketpair()
+        with ours, theirs:
+            ours.settimeout(10)
+            ours.sendall(("GET %s HTTP/1.1\r\nAuthorization: Bearer %s\r\n\r\n" % (path, token)).encode())
+            mobile_agent._speak(theirs, Pc())
+            theirs.close()
+            got = b""
+            while True:
+                chunk = ours.recv(65536)
+                if not chunk:
+                    return got.decode("utf-8", "replace")
+                got += chunk
+
+    clip = "/v1/clip/clip-0123456789ab/"
+    answer = ask(clip + "index.m3u8")
+    check("the playlist comes back over HTTP",
+          answer.startswith("HTTP/1.1 200") and "#EXTM3U" in answer and "seg00000.ts" in answer)
+    check("a wrong token gets nothing", ask(clip + "index.m3u8", "bad").startswith("HTTP/1.1 401"))
+    check("a part is asked for in milliseconds",
+          ask(clip + "part-1500-4000.mp4").startswith("HTTP/1.1 200") and Export.asked == [(1500, 4000)])
+    check("the whole video too", ask(clip + "video.mp4").startswith("HTTP/1.1 200") and Export.asked[-1] is None)
+    check("other names are refused", ask(clip + "..%2fsecret").startswith("HTTP/1.1 404"))
+
+    # A jump while an earlier piece is still being made: the newest one wins.
+    class Slow:
+        def __init__(self, args):
+            self.first = int(args[args.index("-start_number") + 1])
+            self.folder, self.dead = os.path.dirname(args[-1]), False
+            threading.Timer(0.4, self.finish).start()
+
+        def finish(self):
+            if not self.dead and self.first == 50:
+                open(os.path.join(self.folder, "seg00050.ts"), "wb").close()
+
+        def poll(self):
+            return 0 if self.dead else None
+
+        def kill(self):
+            self.dead = True
+
+        def wait(self, timeout=None):
+            return 0
+
+    jumpy, got = Videos(folder=os.path.join(root, "jump"), spawn=Slow, ffmpeg="ffmpeg"), {}
+    early = threading.Thread(target=lambda: got.update(early=jumpy.piece("clip-j", "x", 5, 3600)))
+    early.start()
+    time.sleep(0.15)
+    late = jumpy.piece("clip-j", "x", 50, 3600)
+    early.join(5)
+    check("a jump gets its piece", bool(late) and late.endswith("seg00050.ts"))
+    check("the piece it left behind gives up", not early.is_alive() and got.get("early") is None)
 finally:
     shutil.rmtree(root, ignore_errors=True)
 

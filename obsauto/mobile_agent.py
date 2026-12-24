@@ -862,7 +862,7 @@ def _serve_video(conn, agent, header):
             duration = agent.clip_duration(clip_id, path)
             if not duration:
                 raise Refused("The PC couldn't read that recording's length.")
-            _send_text(conn, "application/vnd.apple.mpegurl", playlist(duration))
+            _send_page(conn, "application/vnd.apple.mpegurl", playlist(duration))
         elif wanted.endswith(".mp4"):
             part = (int(match.group(4)), int(match.group(5))) if match.group(4) else None
             conn.settimeout(620)
@@ -879,7 +879,7 @@ def _serve_video(conn, agent, header):
         _send_json(conn, "409 Conflict", {"problem": str(exc)})
 
 
-def _send_text(conn, kind, text):
+def _send_page(conn, kind, text):
     body = text.encode("utf-8")
     conn.sendall(("HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %d\r\n"
                   "Cache-Control: no-store\r\nConnection: close\r\n\r\n"
@@ -1109,7 +1109,7 @@ _DISPATCH = {
 
 
 _AGENT_FILES = ("mobile_agent.py", "mobile_real.py", "phone_live.py",
-                "phone_commands.py", "phone_state.py")
+                "phone_commands.py", "phone_state.py", "phone_video.py")
 
 
 def build_stamp():

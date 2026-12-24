@@ -52,6 +52,7 @@ class _Stream:
     def __init__(self, folder):
         self.folder, self.lock = folder, threading.Lock()
         self.process, self.first, self.seen = None, 0, 0.0
+        self.wanted = 0
 
     def piece(self, index):
         return os.path.join(self.folder, "seg%05d.ts" % index)
@@ -93,13 +94,17 @@ class Videos:
             stream.seen = self._clock()
         path = stream.piece(index)
         give_up = time.monotonic() + WAIT
-        tries = 0
+        tries, asked = 0, False
         while time.monotonic() < give_up:
             with stream.lock:
+                if not asked:
+                    stream.wanted, asked = index, True
                 if os.path.exists(path):
                     self._prune(stream, index)
                     return path
                 if not self._coming(stream, index):
+                    if not index <= stream.wanted <= index + AHEAD:
+                        return None                   # the player has moved on
                     if tries and not stream.running() and self._encoder + 1 < len(ENCODERS):
                         self._encoder += 1            # no NVENC here
                     elif tries > 1:
