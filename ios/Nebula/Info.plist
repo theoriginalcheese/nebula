@@ -33,6 +33,16 @@
 	<string>UIStatusBarStyleLightContent</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Nebula saves a clip to Photos only when you tap Save.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Nebula talks to your own PC and nothing else.</string>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>app.nebula.refresh</string>
+	</array>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>fetch</string>
+	</array>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>LSApplicationQueriesSchemes</key>

@@ -13,12 +13,12 @@ struct ClipDetailView: View {
     @State private var position: Double = 0
     @State private var playing = false
     @State private var fullScreen = false
-    @State private var confirmDelete = false
     @State private var showTrim = false
     @State private var trimIn: Double = 0
     @State private var trimOut: Double = 1
     @State private var shareItem: ShareItem?
-    @State private var busy = false
+    @State private var busy: String?
+    @State private var failure: NSKeyValueObservation?
     @State private var lastHighlightHit: Int?
     @State private var scrubbing = false
     @State private var timeObserver: Any?
@@ -68,7 +68,7 @@ struct ClipDetailView: View {
 
             Tray(role: .tile) {
                 ReadingSurface(radius: Theme.Radius.tileCard) {
-                    Text("That clip is no longer on Studio PC.")
+                    Text("That clip is no longer on \(model.studioHost).")
                         .font(Theme.TypeScale.body)
                         .foregroundStyle(Theme.ink2)
                         .padding(20)
@@ -111,16 +111,6 @@ struct ClipDetailView: View {
             }
         }
         .ignoresSafeArea(edges: .top)
-        .confirmationDialog(deleteDialogTitle(clip), isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("Delete", role: .destructive) {
-                // Studio PC decides. Leave the screen only once it agrees; a
-                // refusal is toasted and the clip stays right here.
-                model.deleteClip(clip.id) { ok in
-                    if ok { dismiss() }
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        }
         .sheet(isPresented: $showTrim) {
             ToneReader(stillPref: model.prefs.still) { _ in
                 trimSheet(clip)
@@ -128,6 +118,7 @@ struct ClipDetailView: View {
             .environmentObject(model)
             .preferredColorScheme(.dark)
             .presentationDetents([.medium, .large])
+            .presentationBackground(Theme.ground)
         }
         .sheet(item: $shareItem) { item in
             ShareSheet(url: item.url)
@@ -146,7 +137,7 @@ struct ClipDetailView: View {
     // MARK: - Top 360pt Full-Bleed Stage (3b)
 
     private func stage(_ clip: Clip) -> some View {
-        let canStream = model.link != .offline && model.http("/files/clip/\(clip.id)") != nil
+        let canStream = model.link != .offline && !clip.writing
 
         return ZStack {
             // The picture fades out at its foot (a mask, not a ground-coloured
@@ -193,12 +184,6 @@ struct ClipDetailView: View {
                 Spacer()
 
                 Menu {
-                    Button("Rename label") {
-                        model.toast("Rename is set on Studio PC.")
-                    }
-                    Button("Open on PC") {
-                        model.toast("Open on PC is set on Studio PC.")
-                    }
                     Button("Copy file path") {
                         copyFilePath(clip)
                     }
@@ -227,7 +212,7 @@ struct ClipDetailView: View {
                 }
 
                 if model.link == .offline {
-                    Text("Playback is off while Studio PC is offline.")
+                    Text("Plays when \(model.studioHost) is back.")
                         .font(Theme.TypeScale.caption)
                         .foregroundStyle(Theme.ink2)
                 }
@@ -429,31 +414,35 @@ struct ClipDetailView: View {
     // MARK: - 4 Round 56pt Actions (3b)
 
     private func actionsRow(_ clip: Clip) -> some View {
-        let trimBlocked = clip.writing || clip.offload.isActive
-        return VStack(alignment: .leading, spacing: 8) {
+        let blocked = clip.writing
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: Theme.Space.chipGap) {
                 actionButton(system: "square.and.arrow.up", title: "Share", coral: false) {
-                    share(clip)
+                    fetch(clip) { shareItem = ShareItem(url: $0) }
                 }
                 actionButton(system: "arrow.down.to.line", title: "Save", coral: false) {
-                    saveToPhotos(clip)
+                    fetch(clip, then: keep)
                 }
-                actionButton(system: "scissors", title: "Trim", coral: false) {
-                    trimIn = 0
-                    trimOut = max(clip.duration ?? 1.0, 0.1)
+                actionButton(system: "scissors", title: "Save part", coral: false) {
+                    let length = max(clip.duration ?? 1.0, 0.1)
+                    trimIn = min(position, max(0, length - 1))
+                    trimOut = min(length, trimIn + 60)
+                    player?.pause()
                     model.trimming = true
                     showTrim = true
                 }
-                .disabled(trimBlocked)
-                .opacity(trimBlocked ? Theme.Opacity.disabled : 1.0)
-
-                actionButton(system: "trash", title: "Delete", coral: true) {
-                    confirmDelete = true
-                }
             }
+            .disabled(blocked)
+            .opacity(blocked ? Theme.Opacity.disabled : 1.0)
 
-            if trimBlocked {
-                Text(clip.writing ? "Trim waits until OBS finalises this recording." : "Trim waits until offloading to NAS finishes.")
+            if let busy {
+                HStack(spacing: 10) {
+                    ProgressView().tint(Theme.violetLight)
+                    Text(busy).font(Theme.TypeScale.rowValue).foregroundStyle(Theme.ink2)
+                }
+                .padding(.horizontal, 4)
+            } else if blocked {
+                Text("Still recording. This opens up when it’s finished.")
                     .font(Theme.TypeScale.caption)
                     .foregroundStyle(tone.tertiary)
                     .padding(.horizontal, 4)
@@ -462,7 +451,7 @@ struct ClipDetailView: View {
     }
 
     private func actionButton(system: String, title: String, coral: Bool, action: @escaping () -> Void) -> some View {
-        let unavailable = model.link == .offline || busy
+        let unavailable = model.link == .offline || busy != nil
         return Button(action: action) {
             VStack(spacing: 8) {
                 GlassCircle(
@@ -488,7 +477,7 @@ struct ClipDetailView: View {
         let total = max(clip.duration ?? 1.0, 0.1)
         return VStack(alignment: .leading, spacing: Theme.Space.sectionGap) {
             HStack {
-                Text("Trim")
+                Text("Save part")
                     .font(Theme.TypeScale.cardTitleLarge)
                     .foregroundStyle(Theme.ink)
                 Spacer()
@@ -504,7 +493,7 @@ struct ClipDetailView: View {
                 .buttonStyle(.plain)
             }
 
-            Text("Drag the two handles, then save the selection as a new clip. Your original recording is kept untouched.")
+            Text("Drag the handles, then nudge them by a second. The recording on the PC isn’t changed.")
                 .font(Theme.TypeScale.body)
                 .foregroundStyle(Theme.ink2)
 
@@ -519,18 +508,28 @@ struct ClipDetailView: View {
 
                         TrimRangeBar(start: $trimIn, end: $trimOut, total: total)
                             .frame(height: Theme.Size.minHitTarget)
+
+                        HStack {
+                            nudge("Start", value: $trimIn, range: 0 ... max(0, trimOut - 1))
+                            Spacer()
+                            nudge("End", value: $trimOut, range: min(trimIn + 1, total) ... total)
+                        }
+                        Text("\(StudioFormat.clock(trimOut - trimIn)) long\(trimOut - trimIn > 1200 ? ". The most is 20 minutes" : "")")
+                            .font(Theme.TypeScale.captionRegularTabular)
+                            .foregroundStyle(trimOut - trimIn > 1200 ? Theme.coralText : Theme.ink2)
                     }
                     .padding(16)
                 }
             }
 
-            PrimaryPill(title: "Save as new clip", system: "checkmark") {
+            PrimaryPill(title: "Save to Photos", system: "arrow.down.to.line") {
                 let start = min(trimIn, trimOut)
                 let end = max(trimIn, trimOut)
-                model.trimClip(clip.id, start: start, end: end)
+                fetch(clip, part: start ... end, then: keep)
                 showTrim = false
                 model.trimming = false
             }
+            .disabled(trimOut - trimIn > 1200)
 
             Spacer()
         }
@@ -538,13 +537,43 @@ struct ClipDetailView: View {
         .background(Theme.ground.ignoresSafeArea())
     }
 
+    private func nudge(_ name: String, value: Binding<Double>, range: ClosedRange<Double>) -> some View {
+        HStack(spacing: 2) {
+            ForEach([-1.0, 1.0], id: \.self) { step in
+                Button {
+                    value.wrappedValue = min(range.upperBound, max(range.lowerBound, value.wrappedValue + step))
+                } label: {
+                    Image(systemName: step < 0 ? "minus" : "plus")
+                        .font(Theme.TypeScale.icon(14, weight: .semibold))
+                        .foregroundStyle(Theme.ink)
+                        .frame(width: Theme.Size.minHitTarget, height: 36)
+                        .background(Capsule().fill(Theme.ink.opacity(0.10)))
+                }
+                .buttonStyle(PressScaleStyle())
+                .accessibilityLabel("\(name) one second \(step < 0 ? "earlier" : "later")")
+            }
+        }
+    }
+
     // MARK: - Playback, Share & Photos
 
     private func togglePlayback(_ clip: Clip) {
-        guard model.link != .offline, let url = model.http("/files/clip/\(clip.id)") else { return }
+        guard model.link != .offline, let asset = model.streamAsset(clip.id) else { return }
         if player == nil {
-            let made = AVPlayer(url: url)
+            // Heard even with the ring switch on silent, like any video app.
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+            let item = AVPlayerItem(asset: asset)
+            let made = AVPlayer(playerItem: item)
             player = made
+            if position > 0 { made.seek(to: CMTime(seconds: position, preferredTimescale: 600)) }
+            failure = item.observe(\.status) { item, _ in
+                guard item.status == .failed else { return }
+                Task { @MainActor in
+                    model.toast("The PC couldn’t play that one.")
+                    player = nil
+                    playing = false
+                }
+            }
             // The scrubber and the elapsed label follow the player's own clock,
             // and `playing` follows its real state (system pause, end of clip).
             timeObserver = made.addPeriodicTimeObserver(
@@ -586,15 +615,6 @@ struct ClipDetailView: View {
         return String(format: "%d:%02d", whole / 60, whole % 60)
     }
 
-    private func deleteDialogTitle(_ clip: Clip) -> String {
-        var line = "Delete this clip from Studio PC and nas-vault?"
-        if clip.offload.isActive {
-            let target = model.studio?.settings.offloadTarget ?? "—"
-            line += " It’s still being copied to \(target)."
-        }
-        return line
-    }
-
     private func copyFilePath(_ clip: Clip) {
         let joined = "\(clip.folder)/\(clip.file)"
         if joined.contains(":\\") || clip.folder.contains(":") || clip.file.contains(":") {
@@ -605,63 +625,34 @@ struct ClipDetailView: View {
         model.toast("Copied file path.")
     }
 
-    private func share(_ clip: Clip) {
-        guard let remote = model.http("/files/clip/\(clip.id)") else { return }
-        busy = true
-        URLSession.shared.downloadTask(with: remote) { url, _, _ in
-            Task { @MainActor in
-                busy = false
-                guard let url = url else {
-                    model.toast("Studio PC didn’t send the file.")
-                    return
-                }
-                let dest = FileManager.default.temporaryDirectory.appendingPathComponent(clip.file)
-                try? FileManager.default.removeItem(at: dest)
-                try? FileManager.default.copyItem(at: url, to: dest)
-                shareItem = ShareItem(url: dest)
+    /// The PC converts first and says so if it can't.
+    private func fetch(_ clip: Clip, part: ClosedRange<Double>? = nil, then use: @escaping (URL) -> Void) {
+        busy = "Getting it ready on \(model.studioHost)…"
+        Task { @MainActor in
+            defer { busy = nil }
+            do {
+                use(try await model.video(clip.id, part: part))
+            } catch {
+                model.toast((error as? StudioProblem)?.text ?? "The phone couldn’t keep that video.")
             }
-        }.resume()
+        }
     }
 
-    private func saveToPhotos(_ clip: Clip) {
-        PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
-            Task { @MainActor in
-                guard status == .authorized || status == .limited else {
-                    model.toast("Photos access is off.")
-                    return
+    private func keep(_ file: URL) {
+        Task { @MainActor in
+            defer { try? FileManager.default.removeItem(at: file) }
+            let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+            guard status == .authorized || status == .limited else {
+                model.toast("Nebula isn’t allowed to add to Photos. Change it in iOS Settings.")
+                return
+            }
+            do {
+                try await PHPhotoLibrary.shared().performChanges {
+                    PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: file)
                 }
-                guard let remote = model.http("/files/clip/\(clip.id)") else { return }
-                URLSession.shared.downloadTask(with: remote) { url, _, _ in
-                    guard let url = url else {
-                        Task { @MainActor in model.toast("Studio PC didn’t send the file.") }
-                        return
-                    }
-                    // Photos sniffs the extension, and the download arrives as
-                    // ".tmp": stage a copy that keeps the clip's real extension
-                    // (mkv/mp4/mov) under the temporary directory. The OS owns
-                    // that directory; nothing the studio recorded is touched.
-                    let ext = (clip.file as NSString).pathExtension.lowercased()
-                    guard !ext.isEmpty else {
-                        Task { @MainActor in model.toast("Photos couldn’t take that clip.") }
-                        return
-                    }
-                    let staged = FileManager.default.temporaryDirectory
-                        .appendingPathComponent("nebula-save-\(UUID().uuidString)")
-                        .appendingPathExtension(ext)
-                    do {
-                        try FileManager.default.copyItem(at: url, to: staged)
-                    } catch {
-                        Task { @MainActor in model.toast("Photos couldn’t take that clip.") }
-                        return
-                    }
-                    PHPhotoLibrary.shared().performChanges {
-                        PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: staged)
-                    } completionHandler: { ok, _ in
-                        Task { @MainActor in
-                            model.toast(ok ? "Saved to Photos." : "Photos couldn’t take that clip.")
-                        }
-                    }
-                }.resume()
+                model.toast("Saved to Photos")
+            } catch {
+                model.toast("Photos couldn’t take that video.")
             }
         }
     }

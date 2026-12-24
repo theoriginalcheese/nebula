@@ -102,6 +102,12 @@ struct ShellView: View {
         .onAppear {
             model.watchStats(true)
         }
+        .confirmationDialog("Stop recording?", isPresented: $model.confirmStop, titleVisibility: .visible) {
+            Button("Stop recording", role: .destructive) { model.session("session.stop") }
+            Button("Keep recording", role: .cancel) {}
+        } message: {
+            Text("The recording so far is kept. A new one starts from zero.")
+        }
     }
 
     private var classifyBinding: Binding<PendingApp?> {
@@ -260,14 +266,14 @@ struct ScreenChrome<Content: View>: View {
                 if model.link == .offline {
                     statusBanner(
                         dot: tone.tertiary,
-                        title: "Studio PC is offline",
+                        title: "\(model.studioHost) isn’t answering",
                         detail: lastSeenText,
                         coralTint: false
                     )
                 } else if model.studio?.obsConnected == false {
                     statusBanner(
                         dot: Theme.coral,
-                        title: "OBS isn’t connected on Studio PC",
+                        title: "OBS isn’t open on \(model.studioHost)",
                         detail: nil,
                         coralTint: true
                     )

@@ -11,34 +11,6 @@ struct Highlight: Codable, Equatable, Hashable {
     var kind: String
 }
 
-struct Output: Codable, Equatable {
-    var resolution: String
-    var fps: Int
-    var encoder: String
-
-    /// A blank picture is an empty line, so the lock screen shows an em dash
-    /// rather than "p0" from a zero frame rate and an empty resolution.
-    var line: String {
-        let height: String
-        if let mark = resolution.split(separator: "x").last, !mark.isEmpty {
-            height = String(mark)
-        } else {
-            height = resolution.trimmingCharacters(in: .whitespaces)
-        }
-        let picture = !height.isEmpty && fps > 0
-        if picture && !encoder.isEmpty {
-            return "\(height)p\(fps) · \(encoder)"
-        }
-        if picture {
-            return "\(height)p\(fps)"
-        }
-        if !encoder.isEmpty {
-            return encoder
-        }
-        return ""
-    }
-}
-
 enum Offload: Equatable, Codable {
     case none
     case queued
@@ -116,23 +88,32 @@ struct Session: Codable, Equatable {
     var estimatedRemaining: Double?
     var lastSession: LastSession?
     var achievement: String?
+    var replayArmed: Bool?
+
+    /// A file is being written. A replay buffer on its own is not one.
+    var recording: Bool { state == "recording" || state == "paused" }
+    var canSaveReplay: Bool { replayArmed == true || state == "bufferOnly" }
 
     var playing: Bool {
         state == "recording" || state == "paused" || state == "bufferOnly"
     }
 }
 
+/// A source the PC has no reading for is nil, not silent.
 struct AudioLevels: Codable, Equatable {
-    var game: Double
-    var mic: Double
-    var chat: Double
+    var game: Double?
+    var mic: Double?
+    var chat: Double?
 }
 
 struct Stats: Codable, Equatable {
     var bitrateMbps: Double?
     var droppedFrames: Int?
-    var gameFps: Int?
+    var captureFps: Int?
     var gpuTempC: Int?
+    var gpuLoad: Int?
+    var encoderLoad: Int?
+    var bytesWritten: Int64?
     var audio: AudioLevels?
 }
 
@@ -295,7 +276,8 @@ enum StudioJSON {
             storageTotalBytes: whole(data["storageTotalBytes"]),
             estimatedRemaining: number(data["estimatedRemaining"]),
             lastSession: last(data["lastSession"]),
-            achievement: data["achievement"] as? String
+            achievement: data["achievement"] as? String,
+            replayArmed: data["replayArmed"] as? Bool
         )
     }
 
@@ -458,58 +440,5 @@ enum StudioJSON {
         case let value as NSNumber: return value.int64Value
         default: return nil
         }
-    }
-}
-
-enum StudioFormat {
-    static func bytes(_ value: Int64?) -> String {
-        // nil is unknown (an em dash); zero bytes is a real, known "0 MB".
-        guard let value, value >= 0 else { return "—" }
-        if value == 0 { return "0 MB" }
-        let mb = Double(value) / 1_000_000
-        if mb < 1000 {
-            if mb < 10 { return String(format: "%.1f MB", mb) }
-            return String(format: "%.0f MB", mb.rounded())
-        }
-        let gb = Double(value) / 1_000_000_000
-        if gb < 10 { return String(format: "%.1f GB", gb) }
-        return String(format: "%.0f GB", gb.rounded())
-    }
-
-    static func clock(_ seconds: TimeInterval) -> String {
-        let whole = max(0, Int(seconds.rounded(.down)))
-        return String(format: "%02d:%02d:%02d", whole / 3600, (whole / 60) % 60, whole % 60)
-    }
-
-    static func spoken(_ seconds: TimeInterval) -> String {
-        let whole = max(0, Int(seconds.rounded(.down)))
-        return "\(whole / 3600) hours \((whole / 60) % 60) minutes \(whole % 60) seconds"
-    }
-
-    static func time(_ date: Date) -> String {
-        date.formatted(date: .omitted, time: .shortened)
-    }
-
-    static func dayAndTime(_ date: Date, now: Date) -> String {
-        if Calendar.current.isDate(date, inSameDayAs: now) {
-            return "Today, \(time(date))"
-        }
-        return date.formatted(date: .abbreviated, time: .shortened)
-    }
-
-    static func relative(_ date: Date, now: Date) -> String {
-        let delta = now.timeIntervalSince(date)
-        if delta < 60 { return "\(max(0, Int(delta))) s ago" }
-        if delta < 3600 { return "\(Int(delta / 60)) m ago" }
-        if delta < 86_400 { return "\(Int(delta / 3600)) h ago" }
-        return time(date)
-    }
-
-    static func remaining(_ seconds: Double?) -> String? {
-        guard let seconds, seconds.isFinite, seconds > 0 else { return nil }
-        if seconds >= 86_400 {
-            return "≈ \(max(1, Int((seconds / 86_400).rounded()))) days"
-        }
-        return "≈ \(max(1, Int((seconds / 3600).rounded()))) h"
     }
 }

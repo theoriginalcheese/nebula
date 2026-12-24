@@ -8,6 +8,9 @@ struct RecordingActivity: ActivityAttributes {
         var output: String
         var clockStart: Date
         var frozen: String?
+        var replay: Bool
+        /// When the PC last said so.
+        var seen: Date
     }
 
     var name: String

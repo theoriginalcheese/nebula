@@ -57,7 +57,7 @@ struct NowView: View {
                     Text("Ready when you are")
                         .font(Theme.TypeScale.cardTitleLarge)
                         .foregroundStyle(Theme.ink)
-                    Text("Nebula starts recording when a game launches on Studio PC.")
+                    Text("Nebula starts recording when a game launches on \(model.studioHost).")
                         .font(Theme.TypeScale.body)
                         .foregroundStyle(Theme.ink2)
                 }
@@ -118,6 +118,7 @@ struct NowView: View {
                 Spacer(minLength: 4)
                 transportControls(session)
             }
+            momentRow(session)
         }
         .padding(18)
     }
@@ -143,11 +144,13 @@ struct NowView: View {
                 Spacer(minLength: 4)
                 transportControls(session)
             }
+            momentRow(session)
         }
         .padding(18)
     }
 
     private func clipsPlayingBody(_ session: Session) -> some View {
+        VStack(spacing: Theme.Space.bentoGap) {
         HStack(alignment: .center, spacing: Theme.Space.bentoGap) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 7) {
@@ -169,6 +172,8 @@ struct NowView: View {
             }
             Spacer(minLength: 4)
             transportControls(session)
+        }
+        momentRow(session)
         }
         .padding(.vertical, 16)
         .padding(.leading, 18)
@@ -210,7 +215,7 @@ struct NowView: View {
         return HStack(spacing: Theme.Space.chipGap) {
             if session.state == "bufferOnly" {
                 Button {
-                    model.command("replay.save")
+                    model.saveReplay()
                 } label: {
                     Text("Save replay")
                         .font(Theme.TypeScale.segment)
@@ -246,24 +251,61 @@ struct NowView: View {
                 .accessibilityLabel(session.state == "paused" ? "Resume recording" : "Pause recording")
             }
 
-            // Stop is the ONLY solid coral circle in the entire app.
-            Button {
-                model.session("session.stop")
-            } label: {
-                ZStack {
-                    Circle()
-                        .fill(Theme.coral)
-                    RoundedRectangle(cornerRadius: Theme.Radius.stopGlyph, style: .continuous)
-                        .fill(Theme.inkDark)
-                        .frame(width: 13, height: 13)
+            if session.recording {
+                // Stop is the ONLY solid coral circle in the entire app.
+                Button {
+                    model.confirmStop = true
+                } label: {
+                    ZStack {
+                        Circle()
+                            .fill(Theme.coral)
+                        RoundedRectangle(cornerRadius: Theme.Radius.stopGlyph, style: .continuous)
+                            .fill(Theme.inkDark)
+                            .frame(width: 13, height: 13)
+                    }
+                    .frame(width: Theme.Size.transportButton, height: Theme.Size.transportButton)
                 }
-                .frame(width: Theme.Size.transportButton, height: Theme.Size.transportButton)
+                .buttonStyle(PressScaleStyle())
+                .accessibilityLabel("Stop recording")
+            } else {
+                Button {
+                    model.session("session.start")
+                } label: {
+                    GlassCircle(system: "record.circle", size: Theme.Size.transportButton, coralTint: true)
+                }
+                .buttonStyle(PressScaleStyle())
+                .accessibilityLabel("Start recording")
             }
-            .buttonStyle(PressScaleStyle())
-            .accessibilityLabel("Stop recording")
         }
         .disabled(!enabled)
         .opacity(enabled ? 1.0 : Theme.Opacity.disabled)
+    }
+
+    /// Keep what just happened: a replay clip, or a mark in the recording.
+    @ViewBuilder private func momentRow(_ session: Session) -> some View {
+        if session.recording {
+            HStack(spacing: Theme.Space.chipGap) {
+                if session.canSaveReplay {
+                    momentButton("Save replay", "gobackward", strong: true) { model.saveReplay() }
+                }
+                momentButton("Mark", "star", strong: !session.canSaveReplay) { model.mark() }
+            }
+            .disabled(!model.controlsEnabled)
+            .opacity(model.controlsEnabled ? 1.0 : Theme.Opacity.disabled)
+        }
+    }
+
+    private func momentButton(_ title: String, _ symbol: String, strong: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: symbol).font(Theme.TypeScale.icon(14, weight: .semibold))
+                Text(title).font(Theme.TypeScale.controlSemibold)
+            }
+            .foregroundStyle(Theme.ink)
+            .frame(maxWidth: .infinity, minHeight: Theme.Size.minHitTarget)
+            .background(Capsule().fill(strong ? Theme.violet.opacity(0.32) : Theme.ink.opacity(0.10)))
+        }
+        .buttonStyle(PressScaleStyle())
     }
 
     // MARK: - Idle Heroes (§9.2)
@@ -382,29 +424,6 @@ struct NowView: View {
                 .buttonStyle(PressScaleStyle())
                 .disabled(!model.controlsEnabled)
                 .opacity(model.controlsEnabled ? 1.0 : Theme.Opacity.disabled)
-
-                Button {} label: {
-                    VStack(spacing: 1) {
-                        Text("Launch on PC")
-                            .font(Theme.TypeScale.segment)
-                            .foregroundStyle(Theme.ink)
-                        Text("Coming soon")
-                            .font(Theme.TypeScale.tabLabel)
-                            .foregroundStyle(tone.tertiary)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: Theme.Size.compactPillHeight)
-                    .background(
-                        RoundedRectangle(cornerRadius: Theme.Radius.actionPill, style: .continuous)
-                            .fill(Theme.ink.opacity(0.10))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: Theme.Radius.actionPill, style: .continuous)
-                            .stroke(Theme.specular.opacity(0.16), lineWidth: Theme.Stroke.hairline)
-                    )
-                }
-                .disabled(true)
-                .opacity(Theme.Opacity.disabled)
-                .accessibilityLabel("Launch on PC, Coming soon")
             }
         }
         .padding(18)
@@ -562,13 +581,13 @@ struct NowView: View {
     }
 
     private var gameStatsTile: some View {
-        let fps = model.studio?.stats?.gameFps
+        let fps = model.studio?.stats?.captureFps
         let gpu = model.studio?.stats?.gpuTempC
         let bars = Array(model.fpsSamples.suffix(16))
 
         return tileCard {
             HStack(alignment: .firstTextBaseline) {
-                Eyebrow(text: "Game")
+                Eyebrow(text: "Capture")
                 Spacer(minLength: 4)
                 Text(gpu.map { "GPU \($0)°" } ?? "GPU —")
                     .font(Theme.TypeScale.captionRegularTabular)
@@ -1093,12 +1112,12 @@ struct NowView: View {
         .frame(height: 22)
     }
 
-    private func audioBar(label: String, level: Double, start: Color, end: Color) -> some View {
-        let clamped = CGFloat(min(1.0, max(0.0, level)))
+    private func audioBar(label: String, level: Double?, start: Color, end: Color) -> some View {
+        let clamped = CGFloat(min(1.0, max(0.0, level ?? 0)))
         return HStack(spacing: 8) {
             Text(label)
                 .font(Theme.TypeScale.caption)
-                .foregroundStyle(Theme.ink2)
+                .foregroundStyle(level == nil ? Theme.inkMuted : Theme.ink2)
                 .frame(width: 34, alignment: .leading)
             GeometryReader { geo in
                 ZStack(alignment: .leading) {

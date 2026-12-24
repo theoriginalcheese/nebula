@@ -91,6 +91,15 @@ struct SettingsRoot: View {
                         settingsGroup(
                             rows: [
                                 SettingsLink(
+                                    route: .widgets,
+                                    title: "Widgets",
+                                    symbol: "square.grid.2x2",
+                                    iconFill: Theme.amberDeep.opacity(0.16),
+                                    iconStroke: Theme.amberPale,
+                                    value: "",
+                                    valueColor: nil
+                                ),
+                                SettingsLink(
                                     route: .appearance,
                                     title: "Appearance",
                                     symbol: "paintpalette",
@@ -317,6 +326,8 @@ struct SettingsPage: View {
                         pcSubpage
                     case .recording:
                         recordingSubpage
+                    case .widgets:
+                        WidgetsPage()
                     case .appearance:
                         appearanceSubpage
                     case .games:
@@ -1249,6 +1260,10 @@ struct MenuIcon: Shape {
             unit.addLine(to: CGPoint(x: 12, y: 19))
             unit.move(to: CGPoint(x: 8, y: 19))
             unit.addLine(to: CGPoint(x: 16, y: 19))
+        case "square.grid.2x2":
+            for (x, y) in [(4.0, 4.0), (13.5, 4.0), (4.0, 13.5), (13.5, 13.5)] {
+                unit.addRoundedRect(in: CGRect(x: x, y: y, width: 6.5, height: 6.5), cornerSize: CGSize(width: 1.6, height: 1.6))
+            }
         case "play.tv":
             return TabGlyph(tab: .remote).path(in: rect)
         case "paintpalette":

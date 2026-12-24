@@ -53,11 +53,20 @@ struct ConnectionView: View {
                     .font(embedded ? Theme.TypeScale.cardTitleLarge : Theme.TypeScale.largeTitle)
                     .tracking(embedded ? 0 : Theme.TypeScale.largeTitleTracking)
                     .foregroundStyle(Theme.ink)
-                Text("Type the address and token from Studio PC. They stay in this phone’s keychain and are not part of the app.")
+                Text("On the PC, run tools/pair_phone.py and point this phone’s Camera at the code. Or paste the code, or type what it says.")
                     .font(Theme.TypeScale.body)
                     .foregroundStyle(Theme.ink2)
             }
             .padding(.horizontal, embedded ? 0 : Theme.Space.headerInset)
+
+            PasteButton(payloadType: String.self) { texts in
+                if let text = texts.first {
+                    Task { @MainActor in model.offerPairing(text) }
+                }
+            }
+            .labelStyle(.titleAndIcon)
+            .buttonBorderShape(.capsule)
+            .tint(Theme.violet)
 
             Tray(role: .tile) {
                 ReadingSurface(radius: Theme.Radius.tileCard) {

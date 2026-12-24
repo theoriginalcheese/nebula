@@ -47,7 +47,7 @@ struct RemoteView: View {
                                     .foregroundStyle(online ? Theme.teal : tone.tertiary)
                             }
 
-                            Text(model.streaming ? "Streaming to iPhone" : "Moonlight not running")
+                            Text("Plays through Moonlight")
                                 .font(Theme.TypeScale.subtitle)
                                 .foregroundStyle(Theme.ink2)
                         }

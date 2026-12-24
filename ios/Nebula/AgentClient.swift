@@ -1,7 +1,5 @@
 import Foundation
 
-extension String: Error {}
-
 /// One WebSocket to the studio PC. The token is sent in `hello` and never logged.
 final class AgentClient {
     var onEvent: ((String, [String: Any]) -> Void)?
@@ -24,6 +22,28 @@ final class AgentClient {
             self.stopped = false
             self.attempt = 0
             self.open()
+        }
+    }
+
+    /// Back on screen: iOS may have dropped the connection without saying so.
+    /// Ask now rather than wait out the retry delay.
+    func wake() {
+        queue.async {
+            guard !self.stopped else { return }
+            self.attempt = 0
+            guard let task = self.task else {
+                self.open()
+                return
+            }
+            var answered = false
+            task.sendPing { [weak self] error in
+                self?.queue.async {
+                    if error == nil { answered = true } else { self?.fail(task) }
+                }
+            }
+            self.queue.asyncAfter(deadline: .now() + 4) { [weak self] in
+                if !answered { self?.fail(task) }
+            }
         }
     }
 
@@ -50,7 +70,7 @@ final class AgentClient {
             let id = UUID().uuidString
             if let reply {
                 self.waiters[id] = reply
-                self.queue.asyncAfter(deadline: .now() + 8) {
+                self.queue.asyncAfter(deadline: .now() + 12) {
                     self.finish(id, .failure("Studio PC didn’t answer."))
                 }
             }

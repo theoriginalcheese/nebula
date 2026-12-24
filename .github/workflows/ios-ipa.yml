@@ -23,8 +23,13 @@ concurrency:
 
 jobs:
   ipa:
-    runs-on: macos-latest
-    timeout-minutes: 30
+    # Two free kinds of Mac: either is enough when the other has a long queue.
+    strategy:
+      fail-fast: false
+      matrix:
+        mac: [macos-latest, macos-26-intel]
+    runs-on: ${{ matrix.mac }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -69,7 +74,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Nebula-unsigned-ipa
+          name: Nebula-unsigned-ipa${{ matrix.mac != 'macos-latest' && '-intel' || '' }}
           path: ios/build/Nebula.ipa
           if-no-files-found: error
           retention-days: 14

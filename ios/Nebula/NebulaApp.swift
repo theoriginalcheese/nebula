@@ -1,4 +1,6 @@
+import BackgroundTasks
 import SwiftUI
+import WidgetKit
 
 @main
 struct NebulaApp: App {
@@ -15,8 +17,23 @@ struct NebulaApp: App {
             .onOpenURL { model.open($0) }
             .onChange(of: scene) { _, phase in
                 model.setActive(phase == .active)
+                if phase == .background { NebulaApp.planRefresh() }
             }
         }
+        .backgroundTask(.appRefresh(NebulaApp.refresh)) {
+            NebulaApp.planRefresh()
+            if let feed = try? await StudioLink.feed() { await LiveCard.update(feed) }
+            WidgetCenter.shared.reloadAllTimelines()
+        }
+    }
+
+    static let refresh = "app.nebula.refresh"
+
+    /// iOS decides when, if at all. It only keeps the lock screen card honest.
+    static func planRefresh() {
+        let ask = BGAppRefreshTaskRequest(identifier: refresh)
+        ask.earliestBeginDate = Date().addingTimeInterval(15 * 60)
+        try? BGTaskScheduler.shared.submit(ask)
     }
 }
 
@@ -40,5 +57,13 @@ struct RootView: View {
             }
         }
         .background(Theme.ground.ignoresSafeArea())
+        // A link from anywhere can offer a PC, so the address is always shown first.
+        .alert("Pair with this PC?", isPresented: Binding(get: { model.pairOffer != nil }, set: { if !$0 { model.pairOffer = nil } }),
+               presenting: model.pairOffer) { offer in
+            Button("Pair") { model.pair(offer) }
+            Button("Cancel", role: .cancel) {}
+        } message: { offer in
+            Text("\(offer.host), port \(String(offer.port)). Only continue if this code came from your own PC.")
+        }
     }
 }

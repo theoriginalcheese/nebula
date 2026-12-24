@@ -51,7 +51,7 @@ for needle in (
 
 workflow = open(WORKFLOW, encoding="utf-8").read()
 check("the IPA job uses the free standard Mac runner",
-      "runs-on: macos-latest" in workflow and "xlarge" not in workflow.lower())
+      "mac: [macos-latest, macos-26-intel]" in workflow and "xlarge" not in workflow.lower())
 check("the IPA job does not read GitHub secrets", "secrets." not in workflow)
 check("the connection is stored in the keychain",
       "kSecClassGenericPassword" in TEXT and "UserDefaults" not in TEXT)

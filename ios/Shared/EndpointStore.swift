@@ -1,18 +1,47 @@
 import Foundation
 import Security
 
+extension String: Error {}
+
 struct StudioEndpoint: Equatable {
     var host: String
     var port: Int
     var token: String
 
-    var socketURL: URL? {
+    var socketURL: URL? { url("ws", "/nebula") }
+
+    func url(_ scheme: String, _ path: String) -> URL? {
+        guard path.hasPrefix("/") else { return nil }
         var parts = URLComponents()
-        parts.scheme = "ws"
+        parts.scheme = scheme
         parts.host = host
         parts.port = port
-        parts.path = "/nebula"
+        parts.path = path
         return parts.url
+    }
+
+    /// The PC answers nothing without the token, pictures included.
+    func request(_ path: String, method: String = "GET", timeout: TimeInterval = 10) -> URLRequest? {
+        guard let url = url("http", path) else { return nil }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        request.httpMethod = method
+        headers.forEach { request.setValue($1, forHTTPHeaderField: $0) }
+        return request
+    }
+
+    var headers: [String: String] { ["Authorization": "Bearer \(token)"] }
+
+    /// The same text the PC shows as a QR code (tools/pair_phone.py).
+    var pairingCode: String {
+        var parts = URLComponents()
+        parts.scheme = "nebula"
+        parts.host = "pair"
+        parts.queryItems = [
+            URLQueryItem(name: "host", value: host),
+            URLQueryItem(name: "port", value: String(port)),
+            URLQueryItem(name: "token", value: token),
+        ]
+        return parts.string ?? ""
     }
 }
 
@@ -53,11 +82,28 @@ enum EndpointDraft {
         }
         return .success(StudioEndpoint(host: host, port: port, token: secret))
     }
+
+    /// `nebula://pair?host=…&port=…&token=…`, from the camera or pasted.
+    static func parse(_ text: String) -> StudioEndpoint? {
+        guard let parts = URLComponents(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
+              parts.scheme?.lowercased() == "nebula", parts.host == "pair"
+        else { return nil }
+        func value(_ name: String) -> String { parts.queryItems?.first { $0.name == name }?.value ?? "" }
+        let made = make(hostField: value("host"), portField: value("port"), token: value("token"), keepToken: nil)
+        if case let .success(endpoint) = made { return endpoint }
+        return nil
+    }
 }
 
+/// The one saved connection. Widgets are a separate program with a keychain of
+/// their own, and how much the two share depends on how the app was signed. So
+/// the app writes the item everywhere it is allowed to, a widget reads whatever
+/// it can see, and a pairing code typed into a widget covers the rest.
 enum EndpointStore {
     private static let service = "app.nebula.mobile"
     private static let account = "studio"
+    private static let seenAccount = "widget-seen"
+    private static let sharedSuffix = "app.nebula.shared"
 
     static func load() -> StudioEndpoint? {
         #if DEBUG
@@ -66,7 +112,7 @@ enum EndpointStore {
             return StudioEndpoint(host: host, port: 8770, token: token)
         }
         #endif
-        guard let data = read(),
+        guard let data = read(account),
               let stored = try? JSONDecoder().decode(Stored.self, from: data),
               !stored.host.isEmpty, !stored.token.isEmpty
         else {
@@ -81,36 +127,62 @@ enum EndpointStore {
             return "Could not store the connection."
         }
         delete()
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-        ]
-        let status = SecItemAdd(query as CFDictionary, nil)
-        return status == errSecSuccess ? nil : "The phone could not save the connection."
+        guard write(account, data) else { return "The phone could not save the connection." }
+        return nil
+    }
+
+    /// Items from an older version sit in one place only; this puts them where
+    /// the widgets can look too.
+    static func share() {
+        if let endpoint = load() { _ = save(endpoint) }
     }
 
     static func delete() {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-        SecItemDelete(query as CFDictionary)
+        SecItemDelete(query(account) as CFDictionary)
     }
 
-    private static func read() -> Data? {
-        let query: [String: Any] = [
+    /// A widget says it could read the connection, which the app can only see
+    /// when the two really do share a keychain.
+    static func noteWidgetRead() {
+        SecItemDelete(query(seenAccount) as CFDictionary)
+        _ = write(seenAccount, Data("\(Date().timeIntervalSince1970)".utf8))
+    }
+
+    static var widgetLastRead: Date? {
+        read(seenAccount).flatMap { String(data: $0, encoding: .utf8) }.flatMap(Double.init)
+            .map(Date.init(timeIntervalSince1970:))
+    }
+
+    private static func query(_ account: String) -> [String: Any] {
+        [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
         ]
+    }
+
+    private static func write(_ account: String, _ data: Data) -> Bool {
+        var item = query(account)
+        item[kSecValueData as String] = data
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        item[kSecReturnAttributes as String] = true
+        var made: CFTypeRef?
+        guard SecItemAdd(item as CFDictionary, &made) == errSecSuccess else { return false }
+        if let group = (made as? [String: Any])?[kSecAttrAccessGroup as String] as? String,
+           let team = group.split(separator: ".").first {
+            item[kSecReturnAttributes as String] = nil
+            item[kSecAttrAccessGroup as String] = "\(team).\(sharedSuffix)"
+            _ = SecItemAdd(item as CFDictionary, nil)
+        }
+        return true
+    }
+
+    private static func read(_ account: String) -> Data? {
+        var wanted = query(account)
+        wanted[kSecReturnData as String] = true
+        wanted[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess else {
+        guard SecItemCopyMatching(wanted as CFDictionary, &item) == errSecSuccess else {
             return nil
         }
         return item as? Data

@@ -1,6 +1,8 @@
 import ActivityKit
+import AVFoundation
 import Foundation
 import UIKit
+import WidgetKit
 
 enum PhoneTab: String, CaseIterable, Identifiable {
     case now = "Now"
@@ -21,7 +23,7 @@ enum PhoneTab: String, CaseIterable, Identifiable {
 }
 
 enum SettingsRoute: String, Hashable, Identifiable {
-    case pc, recording, games, hotkey, sync, offload, remote, appearance, notifications, updates
+    case pc, recording, games, hotkey, sync, offload, remote, widgets, appearance, notifications, updates
 
     var id: String { rawValue }
 
@@ -34,6 +36,7 @@ enum SettingsRoute: String, Hashable, Identifiable {
         case .sync: "Game list sync"
         case .offload: "Offload to NAS"
         case .remote: "Remote streaming"
+        case .widgets: "Widgets"
         case .appearance: "Appearance"
         case .notifications: "Notifications"
         case .updates: "Updates"
@@ -64,7 +67,6 @@ final class AppModel: ObservableObject {
     @Published var fpsSamples: [Double] = []
     @Published var listed: [Clip]?
     @Published var savedFlash = false
-    @Published var streaming = false
     @Published var undoNote: String?
     @Published var classifyID: String?
     @Published var playback = false
@@ -74,6 +76,9 @@ final class AppModel: ObservableObject {
     @Published var settingsRoute: SettingsRoute?
     @Published var active = true
     @Published var addGame = false
+    @Published var confirmStop = false
+    /// A pairing code that was scanned or pasted, waiting for a yes.
+    @Published var pairOffer: StudioEndpoint?
 
     private let client = AgentClient()
     private var endpoint: StudioEndpoint?
@@ -90,7 +95,8 @@ final class AppModel: ObservableObject {
     private var clockOffset: TimeInterval = 0
     private let cacheURL: URL
     private let prefsURL: URL
-    private var activityID: String?
+    private var wantsStats = false
+    private var widgetsShow = ""
 
     init() {
         let base = (try? FileManager.default.url(
@@ -107,6 +113,7 @@ final class AppModel: ObservableObject {
         client.onRejected = { [weak self] in self?.reject() }
         client.onDrop = { [weak self] in self?.noteDrop() }
         client.onRecovered = { [weak self] in self?.noteRecovered() }
+        EndpointStore.share()
         if let saved = EndpointStore.load() {
             endpoint = saved
             hostField = saved.host
@@ -130,6 +137,16 @@ final class AppModel: ObservableObject {
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             if tab == "settings" { self.settingsPresented = true }
+            if let route = SettingsRoute(rawValue: tab), tab != "games", tab != "remote" {
+                self.settingsRoute = route
+                self.settingsPresented = true
+            }
+            if tab == "clip" {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                self.requestedTab = .clips
+                self.clipRoute = self.studio?.clips.first?.id
+            }
+            if tab == "pair" { self.unpair() }
             self.requestedTab = PhoneTab(rawValue: tab.capitalized)
         }
     }
@@ -158,14 +175,33 @@ final class AppModel: ObservableObject {
         return max(0, end.timeIntervalSince(started) - session.pausedTotal)
     }
 
-    func http(_ path: String) -> URL? {
-        guard let endpoint, path.hasPrefix("/") else { return nil }
-        var parts = URLComponents()
-        parts.scheme = "http"
-        parts.host = endpoint.host
-        parts.port = endpoint.port
-        parts.path = path
-        return parts.url
+    func request(_ path: String, timeout: TimeInterval = 15) -> URLRequest? {
+        endpoint?.request(path, timeout: timeout)
+    }
+
+    var pairingCode: String? { endpoint?.pairingCode }
+
+    /// A finished recording, converted by the PC as it plays.
+    func streamAsset(_ id: String) -> AVURLAsset? {
+        guard let endpoint, let url = endpoint.url("http", "/v1/clip/\(id)/index.m3u8") else { return nil }
+        return AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": endpoint.headers])
+    }
+
+    /// One MP4 of a recording, or of the seconds in `part`, in this phone's
+    /// temporary folder. The PC converts it first, so this can take minutes.
+    func video(_ id: String, part: ClosedRange<Double>? = nil) async throws -> URL {
+        let name = part.map { "part-\(Int($0.lowerBound * 1000))-\(Int($0.upperBound * 1000)).mp4" } ?? "video.mp4"
+        guard let request = request("/v1/clip/\(id)/\(name)", timeout: 640) else { throw StudioProblem.unpaired }
+        UIApplication.shared.isIdleTimerDisabled = true
+        defer { UIApplication.shared.isIdleTimerDisabled = false }
+        guard let (file, reply) = try? await URLSession.shared.download(for: request) else { throw StudioProblem.unreachable }
+        guard (reply as? HTTPURLResponse)?.statusCode == 200 else {
+            let said = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([String: String].self, from: $0) }
+            throw StudioProblem.refused(said?["problem"] ?? "The PC couldn’t send that video.")
+        }
+        let staged = FileManager.default.temporaryDirectory.appendingPathComponent("Nebula \(UUID().uuidString.prefix(8)).mp4")
+        try FileManager.default.moveItem(at: file, to: staged)
+        return staged
     }
 
     func connectFromFields() {
@@ -179,19 +215,39 @@ final class AppModel: ObservableObject {
         case let .failure(message):
             notice = message
         case let .success(next):
-            if let problem = EndpointStore.save(next) {
-                notice = problem
-                return
-            }
-            tokenField = ""
+            pair(next)
+        }
+    }
+
+    func pair(_ next: StudioEndpoint) {
+        if let problem = EndpointStore.save(next) {
+            notice = problem
+            return
+        }
+        if next.host != endpoint?.host {
+            studio = nil
+            lastSeen = nil
+        }
+        tokenField = ""
+        notice = nil
+        endpoint = next
+        hostField = next.host
+        portField = String(next.port)
+        settingsPresented = false
+        link = .connecting
+        client.start(next)
+        armOfflineTimer()
+        WidgetCenter.shared.reloadAllTimelines()
+    }
+
+    /// `text` is what a paste button was given. Nothing is saved until the
+    /// person agrees to the address.
+    func offerPairing(_ text: String) {
+        if let offer = EndpointDraft.parse(text) {
             notice = nil
-            endpoint = next
-            hostField = next.host
-            portField = String(next.port)
-            settingsPresented = false
-            link = .connecting
-            client.start(next)
-            armOfflineTimer()
+            pairOffer = offer
+        } else {
+            notice = "That isn’t a Nebula pairing code."
         }
     }
 
@@ -205,9 +261,13 @@ final class AppModel: ObservableObject {
         notice = nil
         settingsPresented = false
         endActivity()
+        FeedCache.clear()
+        WidgetCenter.shared.reloadAllTimelines()
     }
 
     func setActive(_ value: Bool) {
+        if value, !active { client.wake() }
+        if !value, active { WidgetCenter.shared.reloadAllTimelines() }
         active = value
         if value, classifyID == nil, !playback, !trimming {
             classifyID = nextPending(after: nil)?.id
@@ -215,6 +275,7 @@ final class AppModel: ObservableObject {
     }
 
     func watchStats(_ on: Bool) {
+        wantsStats = on
         guard link == .online else { return }
         client.send(on ? "stats.subscribe" : "stats.unsubscribe")
     }
@@ -256,6 +317,11 @@ final class AppModel: ObservableObject {
             return
         }
         let before = studio
+        var data: [String: Any] = [:]
+        if type == "session.stop", let started = studio.session.startedAt {
+            // The PC refuses if a different recording is running by then.
+            data["startedAt"] = started.formatted(.iso8601)
+        }
         if type == "session.pause" {
             studio.session.state = "paused"
             studio.session.pausedAt = Date().addingTimeInterval(-clockOffset)
@@ -269,17 +335,15 @@ final class AppModel: ObservableObject {
         if type != "session.start" {
             self.studio = studio
         }
-        client.send(type) { [weak self] result in
+        client.send(type, data: data) { [weak self] result in
             guard let self else { return }
             if case let .failure(message) = result {
-                self.studio = before
+                self.studio?.session = before.session
                 if type == "session.start", message.localizedCaseInsensitiveContains("foreground") {
                     self.toast("No game in the foreground on Studio PC")
                 } else {
                     self.toast(message)
                 }
-            } else if type == "session.stop" {
-                self.streaming = false
             }
         }
     }
@@ -373,24 +437,23 @@ final class AppModel: ObservableObject {
         command("clips.list", data)
     }
 
-    /// `done` reports whether Studio PC agreed. The caller leaves the clip on
-    /// screen until it does; a refusal is toasted by `command`.
-    func deleteClip(_ id: String, done: ((Bool) -> Void)? = nil) {
-        command("clip.delete", ["id": id], done: done)
+    func saveReplay() {
+        command("replay.save") { [weak self] ok in
+            if ok { self?.toast("Replay saved") }
+        }
     }
 
-    func trimClip(_ id: String, start: Double, end: Double, done: ((Bool) -> Void)? = nil) {
-        command("clip.trim", ["id": id, "in": start, "out": end], done: done)
+    func mark() {
+        command("session.mark") { [weak self] ok in
+            if ok { self?.toast("Marked") }
+        }
     }
 
     /// Opens Moonlight on this phone first. A slow or offline Studio PC must
     /// not stand between the tap and the app.
     func stream(openMoonlight: @escaping () -> Void) {
         openMoonlight()
-        command("remote.stream") { [weak self] ok in
-            guard ok else { return }
-            self?.streaming = true
-        }
+        client.send("remote.stream")
     }
 
     func updatePrefs(_ edit: (inout PhonePrefs) -> Void) {
@@ -418,9 +481,13 @@ final class AppModel: ObservableObject {
             requestedTab = .now
             if piece == "pause" {
                 session(studio?.session.state == "paused" ? "session.resume" : "session.pause")
-            } else if piece == "stop" {
-                session("session.stop")
+            } else if piece == "stop", studio?.session.recording == true {
+                confirmStop = true
             }
+        case "pair":
+            offerPairing(url.absoluteString)
+        case "games":
+            requestedTab = .games
         case "clip":
             requestedTab = .clips
             clipRoute = piece
@@ -449,6 +516,8 @@ final class AppModel: ObservableObject {
             studio = next
             cache()
             syncActivity()
+            // The PC forgets who wanted live numbers when a connection drops.
+            if wantsStats, active { client.send("stats.subscribe") }
         case "session":
             studio?.session = StudioJSON.session(data)
             cache()
@@ -458,19 +527,22 @@ final class AppModel: ObservableObject {
             studio?.stats = Stats(
                 bitrateMbps: StudioJSON.number(data["bitrateMbps"]),
                 droppedFrames: StudioJSON.number(data["droppedFrames"]).map { Int($0) },
-                gameFps: StudioJSON.number(data["gameFps"]).map { Int($0) },
+                captureFps: StudioJSON.number(data["captureFps"]).map { Int($0.rounded()) },
                 gpuTempC: StudioJSON.number(data["gpuTempC"]).map { Int($0) },
+                gpuLoad: StudioJSON.number(data["gpuLoad"]).map { Int($0) },
+                encoderLoad: StudioJSON.number(data["encoderLoad"]).map { Int($0) },
+                bytesWritten: StudioJSON.number(data["bytesWritten"]).map { Int64($0) },
                 audio: audio == nil ? nil : AudioLevels(
-                    game: StudioJSON.number(audio?["game"]) ?? 0,
-                    mic: StudioJSON.number(audio?["mic"]) ?? 0,
-                    chat: StudioJSON.number(audio?["chat"]) ?? 0
+                    game: StudioJSON.number(audio?["game"]),
+                    mic: StudioJSON.number(audio?["mic"]),
+                    chat: StudioJSON.number(audio?["chat"])
                 )
             )
             if let rate = studio?.stats?.bitrateMbps {
                 bitrate.append(rate)
                 if bitrate.count > 28 { bitrate.removeFirst(bitrate.count - 28) }
             }
-            if let frames = studio?.stats?.gameFps {
+            if let frames = studio?.stats?.captureFps {
                 fpsSamples.append(Double(frames))
                 if fpsSamples.count > 28 { fpsSamples.removeFirst(fpsSamples.count - 28) }
             }
@@ -492,6 +564,7 @@ final class AppModel: ObservableObject {
                 studio?.clips.removeAll { $0.id == clip.id }
                 studio?.clips.insert(clip, at: 0)
                 cache()
+                WidgetCenter.shared.reloadAllTimelines()
             }
         case "clip.updated":
             if let clip = StudioJSON.clip(data), let index = studio?.clips.firstIndex(where: { $0.id == clip.id }) {
@@ -549,14 +622,13 @@ final class AppModel: ObservableObject {
         dropGeneration += 1
         client.stop()
         link = .unpaired
-        notice = "Device token was rejected."
+        notice = "The PC didn’t accept this phone. Pair again."
         settingsPresented = false
     }
 
     private func noteDrop() {
         guard link != .unpaired else { return }
         link = .connecting
-        streaming = false
         armOfflineTimer()
     }
 
@@ -592,48 +664,35 @@ final class AppModel: ObservableObject {
 
     private func syncActivity() {
         guard let session = studio?.session else { return }
-        guard session.playing else {
+        let shows = "\(session.state) \(session.game?.id ?? "") \(session.pausedTotal) \(session.canSaveReplay)"
+        if shows != widgetsShow {
+            widgetsShow = shows
+            WidgetCenter.shared.reloadAllTimelines()
+        }
+        guard session.recording else {
             endActivity()
             return
         }
         let known = session.startedAt != nil
-        let elapsedNow = elapsed(at: Date())
-        let frozen: String? = (session.state == "paused" || !known)
-            ? (known ? StudioFormat.clock(elapsedNow) : "—")
-            : nil
-        let start = Date().addingTimeInterval(known && frozen == nil ? -elapsedNow : 0)
-        let state = RecordingActivity.ContentState(
+        let now = elapsed(at: Date())
+        let content = LiveCard.content(RecordingActivity.ContentState(
             state: session.state,
-            game: session.game?.name ?? "Studio PC",
+            game: session.game?.name ?? studioHost,
             output: session.output.line,
-            clockStart: start,
-            frozen: frozen
-        )
-        let content = ActivityContent(state: state, staleDate: nil)
+            clockStart: Date().addingTimeInterval(known ? -now : 0),
+            frozen: !known ? "—" : (session.state == "paused" ? StudioFormat.clock(now) : nil),
+            replay: session.canSaveReplay,
+            seen: Date()
+        ))
         if let current = Activity<RecordingActivity>.activities.first {
             Task { await current.update(content) }
             return
         }
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
-        do {
-            let activity = try Activity.request(
-                attributes: RecordingActivity(name: "Nebula"),
-                content: content,
-                pushType: nil
-            )
-            activityID = activity.id
-        } catch {
-            activityID = nil
-        }
+        _ = try? Activity.request(attributes: RecordingActivity(name: "Nebula"), content: content, pushType: nil)
     }
 
     private func endActivity() {
-        let current = Activity<RecordingActivity>.activities
-        activityID = nil
-        Task {
-            for activity in current {
-                await activity.end(nil as ActivityContent<RecordingActivity.ContentState>?, dismissalPolicy: .immediate)
-            }
-        }
+        Task { await LiveCard.end() }
     }
 }

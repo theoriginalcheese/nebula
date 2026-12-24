@@ -2,8 +2,14 @@ studio recording
 WAIT=12 shot 01-now-recording now
 shot 02-now-game now game
 shot 03-clips clips
-shot 04-games games
-shot 05-remote remote
+WAIT=9 shot 04-clip clip
+shot 05-games games
+shot 06-remote remote
+shot 07-widgets-recording widgets
+studio paused
+shot 08-now-paused now clips
 studio idle
-shot 06-now-idle now
-shot 07-settings settings
+shot 09-now-idle now
+shot 10-settings settings
+shot 11-widgets-idle widgets
+shot 12-pair pair

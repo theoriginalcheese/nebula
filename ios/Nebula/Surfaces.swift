@@ -671,33 +671,55 @@ struct ClipStill: View {
     var reference: String?
     var seed: Int
     @EnvironmentObject private var model: AppModel
+    @Environment(\.tone) private var tone
+    @State private var picture: UIImage?
 
     var body: some View {
         GeometryReader { geo in
             ZStack {
                 ProceduralClipBackdrop(seed: seed)
-                if let url = resolved {
-                    AsyncImage(url: url) { phase in
-                        if case let .success(image) = phase {
-                            image
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: geo.size.width, height: geo.size.height)
-                                .clipped()
-                        }
-                    }
+                if let picture {
+                    Image(uiImage: picture)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                        .transition(.opacity)
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
             .clipped()
         }
         .allowsHitTesting(false)
+        // Again when the PC comes back, in case it was off the first time.
+        .task(id: "\(reference ?? "") \(model.link == .online)") {
+            guard let found = await StillStore.shared.picture(reference, model) else { return }
+            withAnimation(tone.motion) { picture = found }
+        }
+        .onChange(of: reference) { picture = nil }
     }
+}
 
-    private var resolved: URL? {
-        guard let reference = reference, !reference.isEmpty else { return nil }
-        if reference.hasPrefix("/") { return model.http(reference) }
-        return URL(string: reference)
+/// Stills from the PC, which wants the token, or a cover from the web, which
+/// must never be sent it.
+@MainActor
+final class StillStore {
+    static let shared = StillStore()
+    private let kept = NSCache<NSString, UIImage>()
+
+    func picture(_ reference: String?, _ model: AppModel) async -> UIImage? {
+        guard let reference, !reference.isEmpty else { return nil }
+        if let known = kept.object(forKey: reference as NSString) { return known }
+        let request = reference.hasPrefix("/")
+            ? model.request(reference)
+            : URL(string: reference).flatMap { $0.scheme == "https" ? URLRequest(url: $0) : nil }
+        guard let request,
+              let (data, reply) = try? await URLSession.shared.data(for: request),
+              (reply as? HTTPURLResponse)?.statusCode == 200,
+              let image = await Task.detached(operation: { StudioLink.shrink(data, width: 1300) }).value
+        else { return nil }
+        kept.setObject(image, forKey: reference as NSString)
+        return image
     }
 }
 

@@ -18,11 +18,12 @@ targets:
     platform: iOS
     sources:
       - path: Nebula
+      - path: Shared
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: app.nebula.mobile
       PRODUCT_NAME: Nebula
-      MARKETING_VERSION: "0.1.0"
-      CURRENT_PROJECT_VERSION: "1"
+      MARKETING_VERSION: "0.2.0"
+      CURRENT_PROJECT_VERSION: "2"
       TARGETED_DEVICE_FAMILY: "1"
       IPHONEOS_DEPLOYMENT_TARGET: "17.0"
       INFOPLIST_FILE: Nebula/Info.plist
@@ -49,14 +50,12 @@ targets:
       - path: Activity
         excludes:
           - Info.plist
-      - path: Nebula/RecordingActivity.swift
-      - path: Nebula/Theme.swift
-      - path: Nebula/NebulaMark.swift
+      - path: Shared
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: app.nebula.mobile.activity
       PRODUCT_NAME: NebulaActivity
-      MARKETING_VERSION: "0.1.0"
-      CURRENT_PROJECT_VERSION: "1"
+      MARKETING_VERSION: "0.2.0"
+      CURRENT_PROJECT_VERSION: "2"
       INFOPLIST_FILE: Activity/Info.plist
       GENERATE_INFOPLIST_FILE: YES
       CODE_SIGN_STYLE: Manual
