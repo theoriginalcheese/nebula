@@ -121,6 +121,18 @@ check("restart: says it picked the file up",
       any("Picked up the running recording: ZZZ" in m for m in logs), logs)
 check("restart: window closes after use", mon._adopt_until is None)
 
+# ---- 1b. OBS gives no length: unknown, not "started just now". Timed from the
+# pick-up, a long file stopped soon after would be binned as a short clip. ----
+quiet = obs_writing(ZZZ[3])
+_status = quiet.get_record_status
+quiet.get_record_status = lambda: dict(_status(), outputDuration=None)
+quiet_mon, _ = fresh(quiet)
+quiet_mon._apply_target(ZZZ)
+check("restart: a file of unknown length is picked up",
+      quiet_mon._recording_target == ZZZ, quiet_mon._recording_target)
+check("restart: and its start stays unknown",
+      quiet_mon._recording_started_at is None, quiet_mon._recording_started_at)
+
 # ---- 2. the window is one-shot: a later game switch splits as before ----
 mon._apply_target(ADV)
 check("after pick-up: a switch stops the old file", obs.stops == 1, obs.stops)

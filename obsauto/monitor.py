@@ -1969,9 +1969,11 @@ class Monitor:
         self._recording_target = match
         self._applied_capture = mode
         self._file_games = [(match, time.monotonic())]
-        self._recording_started_at = time.time() - (
-            float(recorded_ms) / 1000.0
-            if isinstance(recorded_ms, (int, float)) and recorded_ms > 0 else 0.0)
+        # No length from OBS means unknown, not "started now": timed from here,
+        # a long file stopped soon after would be culled as a short clip.
+        self._recording_started_at = (
+            time.time() - float(recorded_ms) / 1000.0
+            if isinstance(recorded_ms, (int, float)) and recorded_ms > 0 else None)
         # A restart can't tell an idle pause from a manual one. Treated as
         # idle, so it resumes when you're active: a file stuck paused loses
         # footage, an early resume only records a little more.

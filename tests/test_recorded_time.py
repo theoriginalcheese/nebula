@@ -255,6 +255,26 @@ def test_wall_clock_is_the_fallback():
         session_log.append = real_append
 
 
+def test_unknown_length_is_never_culled():
+    import tempfile
+    tmp = tempfile.mkdtemp(prefix="nebula-dur4-")
+    clip = os.path.join(tmp, "clip.mkv")
+    open(clip, "wb").write(b"x" * 4096)
+    rows, real_append = _capture_stops(tmp)
+    recycled = []
+    real_recycle = mon.to_recycle_bin
+    mon.to_recycle_bin = recycled.append
+    try:
+        m = _stub_monitor(StopOBS(duration_ms=None, path=clip), min_clip=15,
+                          started_at=None)
+        m._stop_current_recording("Some Game")
+        check("a clip of unknown length is kept",
+              recycled == [] and rows[-1].get("culled") is None, rows[-1:])
+    finally:
+        mon.to_recycle_bin = real_recycle
+        session_log.append = real_append
+
+
 def test_a_clip_that_survives_is_not_reported_as_culled():
     import tempfile
     tmp = tempfile.mkdtemp(prefix="nebula-dur3-")
