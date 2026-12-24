@@ -30,12 +30,7 @@ struct ClipDetailView: View {
 
     var body: some View {
         Page { _ in
-            HStack {
-                WordButton("‹ Back", action: back)
-                Spacer()
-                if let clip { WordButton("Copy path") { copyFilePath(clip) } }
-            }
-            .padding(.top, -44)
+            WordButton("‹ Back", action: back).padding(.top, -44)
             if let clip {
                 stage(clip).padding(.horizontal, -24).padding(.top, 10)
                 Text(clip.label)
@@ -51,6 +46,7 @@ struct ClipDetailView: View {
                 scrubber(clip).padding(.top, 18)
                 actions(clip).padding(.top, 14)
                 facts(clip).padding(.top, 22)
+                WordButton("Copy path") { copyFilePath(clip) }.padding(.top, 8)
             } else {
                 Text("That clip is no longer on \(model.studioHost).")
                     .font(.body).foregroundStyle(look.ink2.color).padding(.top, 40)

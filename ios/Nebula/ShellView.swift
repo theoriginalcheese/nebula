@@ -30,7 +30,7 @@ struct ShellView: View {
             page
                 .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: 62) }
                 .opacity(model.link == .connecting ? 0.55 : 1)
-            GroundFade(edge: .bottom, solid: 78).ignoresSafeArea(edges: .bottom)
+            GroundFade(edge: .bottom, solid: 78)
                 .opacity(model.trimming ? 0 : 1)
             VStack(spacing: 6) {
                 if let toast = model.toastText { ToastLine(text: toast).transition(.opacity) }
@@ -282,12 +282,12 @@ struct Backdrop: View {
     static func pose(_ place: Place, _ size: CGSize) -> Pose {
         let (x, y, r): (CGFloat, CGFloat, CGFloat) = switch place {
         case .session: (0.36, 0.25, 62)
-        case .clips: (0.74, 0.19, 44)
-        case .folder: (0.84, 0.13, 30)
-        case .clip: (0.9, 0.1, 24)
+        case .clips: (0.74, 0.21, 44)
+        case .folder: (0.56, 0.155, 26)
+        case .clip: (0.56, 0.088, 17)
         case .games: (0.3, 0.2, 46)
         case .remote: (0.5, 0.27, 66)
-        case .settings: (0.8, 0.15, 48)
+        case .settings: (0.74, 0.187, 40)
         case .pair: (0.5, 0.2, 58)
         }
         return Pose(x: size.width * x, y: size.height * y, radius: r)
@@ -385,12 +385,14 @@ struct Page<Content: View>: View {
                 }
             }
             .coordinateSpace(name: "page")
+            #if DEBUG
+            .modifier(StartLow())
+            #endif
             .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.interactively)
             // Words fade into the ground under the phone's own clock.
             .overlay(alignment: .top) {
                 GroundFade(edge: .top, solid: box.safeAreaInsets.top)
-                    .ignoresSafeArea(edges: .top)
                     .opacity(scrolled ? 1 : 0)
                     .animation(.easeOut(duration: 0.15), value: scrolled)
             }
@@ -458,3 +460,16 @@ struct RecordingNote: View {
         }
     }
 }
+
+#if DEBUG
+/// CI pictures of a page that has been scrolled (ios/ci/shotlist.sh).
+private struct StartLow: ViewModifier {
+    func body(content: Content) -> some View {
+        if ProcessInfo.processInfo.environment["NEBULA_DEMO_LOW"] == "1" {
+            content.defaultScrollAnchor(.bottom)
+        } else {
+            content
+        }
+    }
+}
+#endif

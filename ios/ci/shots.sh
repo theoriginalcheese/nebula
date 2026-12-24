@@ -19,11 +19,11 @@ inside() { xcrun simctl get_app_container "$UDID" app.nebula.mobile data; }
 wait_for() { # file: the app writes it when a page is up; a loaded simulator is slow
   for _ in $(seq 120); do [ -e "$1" ] && return; sleep 1; done; echo "::warning::never saw $1"
 }
-shot() { # name tab
+shot() { # name tab scrolled
   xcrun simctl terminate "$UDID" app.nebula.mobile 2>/dev/null || true
   rm -rf "$(inside)"/tmp/ready "$(inside)"/tmp/widgets
   SIMCTL_CHILD_NEBULA_DEMO_HOST=127.0.0.1 SIMCTL_CHILD_NEBULA_DEMO_TOKEN=demo-device \
-  SIMCTL_CHILD_NEBULA_DEMO_TAB="$2" xcrun simctl launch "$UDID" app.nebula.mobile
+  SIMCTL_CHILD_NEBULA_DEMO_TAB="$2" SIMCTL_CHILD_NEBULA_DEMO_LOW="${3:-}" xcrun simctl launch "$UDID" app.nebula.mobile
   wait_for "$(inside)/tmp/ready"; sleep 3
   xcrun simctl io "$UDID" screenshot --type=png "$OUT/$1.png"
 }

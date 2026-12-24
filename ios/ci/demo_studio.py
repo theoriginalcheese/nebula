@@ -3,7 +3,7 @@
 Same wire code as the real agent (`obsauto.mobile_agent.serve_mock`), with a
 seeded library, so a picture of the app never needs a real PC or real footage.
 
-    python ios/ci/demo_studio.py recording|paused|idle
+    python ios/ci/demo_studio.py recording|paused|idle|asking
 """
 import io
 import os
@@ -99,7 +99,8 @@ def build(state):
                        coverFocus=[0.66, 0.45], coverColour=list(TINTS[i][0]))
         row["weekPlaytime"] = [(3600.0 * ((d * (i + 2) + i) % 4)) for d in range(7)]
         demo.games.append(row)
-    demo.pending = [] if state == "recording" else demo.pending
+    # A new app asks at once and covers the page, so only one picture has it.
+    demo.pending = demo.pending if state == "asking" else []
     stills = {}
     for i, clip in enumerate(demo.clips):
         gid, name, _ = GAMES[i % 4]
@@ -120,7 +121,7 @@ def build(state):
     demo.peers = [{"name": "Studio-PC", "online": True, "isHost": True},
                   {"name": "nas", "online": True, "isHost": False},
                   {"name": "laptop", "online": False, "isHost": False}]
-    if state != "idle":
+    if state not in ("idle", "asking"):
         demo._begin("record")
         demo.session["startedAt"] = agent_mod._iso(now - timedelta(minutes=42, seconds=17))
         demo.session["bytesWritten"] = 15_300_000_000

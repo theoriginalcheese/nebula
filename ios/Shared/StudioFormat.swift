@@ -43,7 +43,11 @@ enum StudioFormat {
         if Calendar.current.isDate(date, inSameDayAs: now) {
             return "Today, \(time(date))"
         }
-        return date.formatted(date: .abbreviated, time: .shortened)
+        // The year only once it is another one.
+        guard Calendar.current.isDate(date, equalTo: now, toGranularity: .year) else {
+            return date.formatted(date: .abbreviated, time: .omitted)
+        }
+        return "\(date.formatted(.dateTime.day().month(.abbreviated))), \(time(date))"
     }
 
     static func relative(_ date: Date, now: Date) -> String {
@@ -64,7 +68,7 @@ enum StudioFormat {
 
     static func hours(_ seconds: Double) -> String {
         let minutes = max(0, Int((seconds / 60).rounded()))
-        return minutes < 60 ? "\(minutes)m" : "\(minutes / 60)h \(minutes % 60)m"
+        return minutes < 60 ? "\(minutes)m" : minutes % 60 == 0 ? "\(minutes / 60)h" : "\(minutes / 60)h \(minutes % 60)m"
     }
 
     static func length(_ seconds: Double) -> String {

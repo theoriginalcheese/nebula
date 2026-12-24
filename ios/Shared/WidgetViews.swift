@@ -37,9 +37,10 @@ struct StudioSky: View {
         GeometryReader { box in
             let wide = Int((box.size.width / 2).rounded(.up)), high = Int((box.size.height / 2).rounded(.up))
             let small = box.size.width < 220
-            let radius = Float(faint ? 7 : small ? 12 : 15)
-            let centre = CGPoint(x: Double(wide) * (faint ? 0.88 : small ? 0.72 : 0.76),
-                                 y: faint ? 16 : box.size.height > 220 ? 42 : Double(high) * 0.34)
+            // Up in the corner, clear of the words.
+            let tall = box.size.height > 220
+            let radius = Float(faint ? 7 : small ? 8 : tall ? 13 : 12)
+            let centre = CGPoint(x: Double(wide) * (faint ? 0.88 : small ? 0.87 : 0.85), y: faint || small ? 16 : tall ? 28 : 25)
             ZStack {
                 PixelImage(image: HolePicture.draw(wide, high, centre: centre, radius: radius, ramp: look.ramp))
                 LinearGradient(colors: [look.ground.opacity(0), look.ground.opacity(0.8)], startPoint: .center, endPoint: .bottom)

@@ -259,7 +259,8 @@ struct GroundFade: View {
     var body: some View {
         let band: CGFloat = 36
         VStack(spacing: 0) {
-            if edge == .top { Rectangle().fill(look.ground).frame(height: solid) }
+            // Reaches past the safe area, under the phone's own clock.
+            if edge == .top { Rectangle().fill(look.ground).frame(height: solid).padding(.top, -solid) }
             Canvas { context, box in
                 var path = Path()
                 for j in 0 ..< Int(band / 2) {
@@ -272,7 +273,8 @@ struct GroundFade: View {
                 context.fill(path, with: .color(look.ground))
             }
             .frame(height: band)
-            if edge == .bottom { Rectangle().fill(look.ground).frame(height: solid) }
+            // And down to the very edge of the glass.
+            if edge == .bottom { Rectangle().fill(look.ground).frame(height: solid + 60).padding(.bottom, -60) }
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)

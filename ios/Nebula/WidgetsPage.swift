@@ -15,9 +15,11 @@ struct WidgetsPage: View {
             if moment.trust != .live { WordButton("Try again", strong: true) { Task { await refresh() } } }
 
             shelf("Studio") {
-                tile(.systemSmall) { StudioWidgetView(moment: moment, family: .systemSmall) } ground: { StudioSky(moment: moment) }
-                tile(.systemMedium) { StudioWidgetView(moment: moment, family: .systemMedium) } ground: { StudioSky(moment: moment) }
                 tile(.systemLarge) { StudioWidgetView(moment: moment, family: .systemLarge) } ground: { StudioSky(moment: moment) }
+                VStack(alignment: .leading, spacing: 14) {
+                    tile(.systemMedium) { StudioWidgetView(moment: moment, family: .systemMedium) } ground: { StudioSky(moment: moment) }
+                    tile(.systemSmall) { StudioWidgetView(moment: moment, family: .systemSmall) } ground: { StudioSky(moment: moment) }
+                }
             }
             shelf("Latest clip") {
                 tile(.systemSmall) { ClipWidgetView(moment: moment, family: .systemSmall) } ground: { ClipWidgetView.backdrop(moment) }
