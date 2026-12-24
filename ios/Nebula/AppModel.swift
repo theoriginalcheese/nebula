@@ -135,20 +135,25 @@ final class AppModel: ObservableObject {
         if let kind = env["NEBULA_DEMO_BG"].flatMap(BackgroundKind.init(rawValue:)) { prefs.background = kind }
         guard let tab = env["NEBULA_DEMO_TAB"], !tab.isEmpty else { return }
         Task { @MainActor in
+            for _ in 0..<240 where self.studio == nil && tab != "pair" { try? await Task.sleep(nanoseconds: 250_000_000) }
             try? await Task.sleep(nanoseconds: 1_000_000_000)
+            defer {
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 6_000_000_000)
+                    try? Data().write(to: FileManager.default.temporaryDirectory.appendingPathComponent("ready"))
+                }
+            }
             if tab == "settings" { self.settingsPresented = true }
             if let route = SettingsRoute(rawValue: tab), tab != "games", tab != "remote" {
                 self.settingsRoute = route
                 self.settingsPresented = true
             }
             if tab == "clip" {
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-                self.requestedTab = .clips
                 self.clipRoute = self.studio?.clips.first?.id
                 return
             }
             if tab == "pair" { self.unpair() }
-            self.requestedTab = PhoneTab(rawValue: tab.capitalized)
+            if let page = PhoneTab(rawValue: tab.capitalized) { self.requestedTab = page }
         }
     }
     #endif
@@ -505,8 +510,8 @@ final class AppModel: ObservableObject {
         case "games":
             requestedTab = .games
         case "clip":
-            requestedTab = .clips
-            clipRoute = piece
+            // The shell picks the tab: asking for one here as well races it.
+            overSheets { $0.clipRoute = piece }
         case "pending":
             requestedTab = .games
             classifyID = piece

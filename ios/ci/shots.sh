@@ -15,17 +15,23 @@ xcrun simctl status_bar "$UDID" override --time 21:41 --batteryState charged --b
 xcrun simctl install "$UDID" "$APP"
 
 studio() { pkill -f demo_studio.py || true; sleep 0.5; python3 ci/demo_studio.py "$1" & sleep 2; }
+inside() { xcrun simctl get_app_container "$UDID" app.nebula.mobile data; }
+wait_for() { # file: the app writes it when a page is up; a loaded simulator is slow
+  for _ in $(seq 120); do [ -e "$1" ] && return; sleep 1; done; echo "::warning::never saw $1"
+}
 shot() { # name tab layout background
   xcrun simctl terminate "$UDID" app.nebula.mobile 2>/dev/null || true
+  rm -rf "$(inside)"/tmp/ready "$(inside)"/tmp/widgets
   SIMCTL_CHILD_NEBULA_DEMO_HOST=127.0.0.1 SIMCTL_CHILD_NEBULA_DEMO_TOKEN=demo-device \
   SIMCTL_CHILD_NEBULA_DEMO_TAB="$2" SIMCTL_CHILD_NEBULA_DEMO_LAYOUT="${3:-}" \
   SIMCTL_CHILD_NEBULA_DEMO_BG="${4:-}" xcrun simctl launch "$UDID" app.nebula.mobile
-  sleep "${WAIT:-16}"
+  wait_for "$(inside)/tmp/ready"; sleep 3
   xcrun simctl io "$UDID" screenshot --type=png "$OUT/$1.png"
 }
 widgets() { # name: the pictures the Widgets page made of itself
   mkdir -p "$OUT/widgets-$1"
-  cp "$(xcrun simctl get_app_container "$UDID" app.nebula.mobile data)"/tmp/widgets/*.png "$OUT/widgets-$1/"
+  wait_for "$(inside)/tmp/widgets/done"
+  cp "$(inside)"/tmp/widgets/*.png "$OUT/widgets-$1/" || true
 }
 source ci/shotlist.sh
 pkill -f demo_studio.py || true

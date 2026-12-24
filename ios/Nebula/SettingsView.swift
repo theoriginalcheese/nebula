@@ -149,6 +149,11 @@ struct SettingsRoot: View {
                 model.settingsRoute = nil
             }
         }
+        .onChange(of: model.settingsRoute) { _, route in
+            guard let route else { return }
+            path = [route]
+            model.settingsRoute = nil
+        }
     }
 
     private var rootHeader: some View {

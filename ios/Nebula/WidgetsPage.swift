@@ -107,6 +107,7 @@ struct WidgetsPage: View {
         save("studio-unpaired", tile(.systemSmall) { StudioWidgetView(moment: unpaired, family: .systemSmall) } ground: { StudioSky() })
         save("lock-rectangular", StudioWidgetView(moment: moment, family: .accessoryRectangular).frame(width: 172, height: 76).background(Color.black))
         save("lock-circular", StudioWidgetView(moment: moment, family: .accessoryCircular).frame(width: 76, height: 76).background(Color.black))
+        defer { try? Data().write(to: folder.appendingPathComponent("done")) }
         save("lock-storage", StorageWidgetView(moment: moment, family: .accessoryCircular).frame(width: 76, height: 76).background(Color.black))
     }
     #endif
