@@ -11,12 +11,15 @@ Phases:
      lost - each ends either verified-on-NAS (local gone) or still local.
   2. GameSync under a flaky API   - hundreds of pushes against an API that fails
      randomly; never raises, merge-never-clobber always holds.
-  3. Connection churn (GUI)        - dozens of rapid autostart/stop with failing
-     connects; never wedges _connecting, threads stay bounded, no callback throws.
-  4. Grid churn (GUI)              - 120 random relayouts/span-toggles; rects
-     always valid (no overlap, in bounds), widgets rebuilt, nothing leaks.
-  5. Log flood + frame pacing      - 5000 log lines while the window renders;
-     history stays bounded and the UI stays responsive.
+  3. Connection churn (v4 host)   - 60 rapid start/Retry/stop with refused connects;
+     never wedges _connecting, threads stay bounded, a good connect still lands.
+  4. Log flood (v4 host)           - 5000 lines from 8 threads; history stays bounded.
+  5. Status churn (v4 host)        - state and recording figures always agree.
+  6. Palette                       - 2000 rows, hostile queries, row cap held.
+  A. Session log, B. classification, C. thumbnails - concurrent use.
+
+The Tk shell's own phases (grid, panes, ribbon canvas) went with it: v4 draws
+those in the web page. Opens no window and never contacts OBS.
 """
 import os
 import random
@@ -280,289 +283,207 @@ def phase_gamesync():
 
 
 # ======================================================================
-# GUI phases run under a real mainloop
+# Phases 3-6 - the v4 host (spike/host.py): what the window, tray and
+# hotkeys all talk to. No window is opened and no OBS is contacted.
 # ======================================================================
-def phase_gui():
-    import ctypes
-    try:
-        ctypes.windll.shcore.SetProcessDpiAwareness(2)
-    except Exception:
-        pass
-    from obsauto import gui, hotkey
-    hotkey.register = lambda *a, **k: None
-    gui.ensure_obs_running = lambda *a, **k: None
-    gui.is_obs_running = lambda: False
-    from obsauto import config as config_module
-    config_module.save_config = lambda *a, **k: None
-    from obsauto import design_v3 as dv
-    from obsauto.classifier import Classifier
-    from obsauto.config import load_config
-    from obsauto.gui import AppWindow
+def make_host():
+    from obsauto import classifier as classifier_module
+    from obsauto.config import DEFAULTS
+    from spike import host as host_mod
+    from spike import windows as windows_mod
+
+    # Building a host posts WM_CLOSE to every other process's toast/overlay
+    # window (it assumes they are orphans). Beside a live Nebula they aren't.
+    windows_mod.reclaim_orphan_windows = lambda *a, **k: []
+    host_mod.ensure_obs_running = lambda *a, **k: None
+    host_mod.is_obs_running = lambda: False
+    host_mod.save_config = lambda *a, **k: None
+    host_mod.log_to_file = lambda *a, **k: None    # 5000 lines of noise
+
+    work = tempfile.mkdtemp(prefix="nebula-stress-host-")
+    classifier_module.DATA_FILE = os.path.join(work, "games.json")
+    cfg = dict(DEFAULTS, recording_root=work, reconnect_interval_seconds=1)
+    host = host_mod.NebulaHost(cfg)
+    host.attach_backend(classifier_module.Classifier())
+    return host
+
+
+def wait_for(cond, seconds):
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        if cond():
+            return True
+        time.sleep(0.02)
+    return bool(cond())
+
+
+def phase_connection(host):
+    """Rapid start / Retry / stop while every connect is refused."""
     from obsauto.obs_client import OBSError
 
-    # Which phases actually ran. An exception inside a Tk callback goes to
-    # report_callback_exception and is swallowed, so a phase that dies simply
-    # never chains to the next one - phases 4 and 5 were silently skipped for
-    # exactly that reason once the grid layout format changed under them.
-    reached = set()
+    attempts, retries = [], []
 
-    AppWindow._poll_manual_review = lambda self: None
-    app = AppWindow(load_config(), Classifier(), on_close_to_tray=lambda: None)
-    app.root.withdraw()
+    def failing():
+        attempts.append(1)
+        time.sleep(random.uniform(0, 0.02))
+        raise OBSError("stress: refused")
 
-    callback_errors = []
-    app.root.report_callback_exception = lambda t, v, tb: callback_errors.append(
-        "".join(traceback.format_exception(t, v, tb)))
-
+    host.obs.connect = failing
+    # Count reconnects instead of arming them: each real timer re-arms itself,
+    # so the thread count would measure the timers, and a late one could pass
+    # for the good connect at the end.
+    host._schedule_retry = lambda delay: retries.append(delay)
     base_threads = threading.active_count()
-    state = {}
+    host.autostart()                 # one attempt left to fail in peace
+    wait_for(lambda: retries, 5)
+    raised = []
+    for _ in range(60):
+        try:
+            host.autostart(force=random.random() < 0.5)
+            time.sleep(random.uniform(0, 0.01))
+            host._stop()
+        except Exception as exc:
+            raised.append(repr(exc))
+    check("connection: 60 churns never raise", not raised, raised[:2])
+    check("connection: the churn really tried to connect", attempts, len(attempts))
+    check("connection: a refused connect asks for a retry",
+          wait_for(lambda: retries, 5), len(retries))
+    check("connection: _connecting settles False",
+          wait_for(lambda: not host._connecting, 5), host._connecting)
+    check("connection: threads bounded (<= base+8)",
+          wait_for(lambda: threading.active_count() <= base_threads + 8, 5),
+          f"{threading.active_count()} vs base {base_threads}")
+    failed = [m for _, m in host.log_lines() if m.startswith("[Host]")]
+    check("connection: nothing died on the host queue", not failed, failed[:2])
 
-    def phase3_connection():
-        # Rapid autostart/stop churn with a failing connect.
-        def failing():
-            raise OBSError("stress: refused")
-        app.obs.connect = failing
-        for _ in range(60):
-            app._connecting = False
-            app.monitor._running = False
-            app.autostart()
-            app._stop()
-        state["after_churn_threads"] = threading.active_count()
-        app.root.after(1500, phase3_assert)
+    # Not wedged: the next good connect still gets through.
+    landed = threading.Event()
+    host._connect_succeeded = lambda meta=None: landed.set()
+    host.obs.connect = lambda: None
+    host.autostart(force=True)
+    check("connection: a good connect lands after the churn", landed.wait(5))
+    host._stop()
 
-    def phase3_assert():
-        check("connection: not wedged after 60 churns", app._connecting in (True, False))
-        # _connecting should settle False once workers finish.
-        app._abort_connect = True
-        settled = {"v": None}
-        def look(n=0):
-            if app._connecting is False or n > 40:
-                settled["v"] = app._connecting
-                check("connection: _connecting settles False", app._connecting is False,
-                      app._connecting)
-                check("connection: threads bounded (<= base+8)",
-                      threading.active_count() <= base_threads + 8,
-                      f"{threading.active_count()} vs base {base_threads}")
-                check("connection: no callback exceptions", not callback_errors,
-                      callback_errors[0].splitlines()[-1] if callback_errors else "clean")
-                phase4_grid()
-                return
-            app.root.after(50, lambda: look(n + 1))
-        look()
 
-    def rects_valid(rects):
-        x0 = app._content_x0()
-        boxes = [(r[0], r[1], r[0] + r[2], r[1] + r[3]) for r in rects.values()]
-        for i in range(len(boxes)):
-            for j in range(i + 1, len(boxes)):
-                a, b = boxes[i], boxes[j]
-                if a[0] < b[2] - 0.5 and b[0] < a[2] - 0.5 and a[1] < b[3] - 0.5 and b[1] < a[3] - 0.5:
-                    return False
-        for rx0, ry0, rx1, ry1 in boxes:
-            if rx0 < x0 - 0.5 or rx1 > gui.WIDTH - gui.MARGIN + 0.5 or ry1 > gui.HEIGHT + 1:
-                return False
-        return True
+def phase_log_flood(host):
+    """Eight writers, and a reader doing what the window's log pane does."""
+    raised, slowest = [], [0.0]
+    done = threading.Event()
 
-    def phase4_grid():
-        callback_errors.clear()
-        reached.add("grid")
-        app._show_view("dashboard")
-        bad = {"overlap": 0}
-        names = list(gui.DEFAULT_BLOCKS)
-        for i in range(120):
-            picked = random.sample(names, random.randint(1, len(names)))
-            layout = [{"id": n, "span": random.choice(dv.SPANS)} for n in picked]
-            for it in layout:
-                if it["id"] == "hero":
-                    it["span"] = dv.GRID_COLS      # hero is full width only
-            # Every third pass churns edit mode too: entering and leaving
-            # re-renders with a handle strip inside every module, which is the
-            # path that changes each block's height.
-            if i % 3 == 0:
-                app._set_customise(not app._customising)
-            app._relayout_grid(layout)
-            if not rects_valid(app._grid_rects):
-                bad["overlap"] += 1
-        if app._customising:
-            app._set_customise(False)
-        check("grid: 120 random relayouts, always valid", bad["overlap"] == 0,
-              f"{bad['overlap']} invalid")
-        # A module removed in edit mode must be offered back, never destroyed.
-        app._relayout_grid([{"id": "hero", "span": 12}])
-        app._set_customise(True)
-        app._add_module("activity")
-        app._set_customise(False)
-        check("grid: a removed module can be added back",
-              any(it["id"] == "activity" for it in app._grid_layout),
-              [it["id"] for it in app._grid_layout])
-        app._relayout_grid([dict(it) for it in gui.DEFAULT_GRID])
-        check("grid: no callback exceptions", not callback_errors,
-              callback_errors[0].splitlines()[-1] if callback_errors else "clean")
-        check("grid: widgets alive after churn",
-              app.record_toggle_btn.winfo_exists() and app.console.winfo_exists())
-        # widget/image accounting: shouldn't grow without bound. Count embedded
-        # window items on the canvas - should be a small constant, not ~120x.
-        wins = [i for i in app.bg.find_all() if app.bg.type(i) == "window"]
-        check("grid: no widget leak (window items bounded)", len(wins) < 40, len(wins))
-        phase5_flood()
+    def writer(n):
+        try:
+            for i in range(625):
+                host._log(f"[Monitor] stress line {n}-{i}")
+        except Exception as exc:
+            raised.append(repr(exc))
 
-    def phase5_flood():
-        callback_errors.clear()
-        reached.add("flood")
-        app.root.deiconify()
-        app.root.update()
-        # Flood the log while measuring frame pacing.
-        gaps = {"list": [], "last": time.perf_counter()}
-        flood = {"i": 0}
+    def reader():
+        try:
+            while not done.is_set():
+                t0 = time.perf_counter()
+                host.log_lines()
+                slowest[0] = max(slowest[0], time.perf_counter() - t0)
+                time.sleep(0.001)
+        except Exception as exc:
+            raised.append(repr(exc))
 
-        def beat():
-            if gaps.get("stop"):
-                return
-            now = time.perf_counter()
-            gaps["list"].append(now - gaps["last"])
-            gaps["last"] = now
-            app.root.after(16, beat)
+    threads = [threading.Thread(target=writer, args=(n,)) for n in range(8)]
+    watcher = threading.Thread(target=reader)
+    watcher.start()
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    done.set()
+    watcher.join()
+    check("log flood: 5000 lines never raise", not raised, raised[:2])
+    check("log flood: history bounded", len(host.log_lines()) == 500,
+          len(host.log_lines()))
+    check("log flood: reading the log stays quick (< 250ms)", slowest[0] < 0.25,
+          f"{slowest[0] * 1000:.1f}ms")
 
-        def pump_logs():
-            for _ in range(200):
-                app._log(f"[Monitor] stress line {flood['i']}")
-                flood["i"] += 1
-            if flood["i"] < 5000:
-                app.root.after(1, pump_logs)
-            else:
-                app.root.after(300, flood_assert)
 
-        def flood_assert():
-            check("log flood: history bounded", len(app._log_lines) <= gui.LOG_HISTORY,
-                  len(app._log_lines))
-            data = sorted(gaps["list"][3:])
-            if data:
-                p50 = data[len(data) // 2] * 1000
-                check("log flood: UI stayed responsive (p50 < 60ms)", p50 < 60, f"{p50:.1f}ms")
-            if callback_errors:
-                # The last line alone doesn't say where it came from, and a
-                # swallowed Tk callback has no other trace.
-                print("\n--- first callback exception during the flood ---")
-                print(callback_errors[0])
-            check("log flood: no callback exceptions", not callback_errors,
-                  callback_errors[0].splitlines()[-1] if callback_errors else "clean")
-            # The heartbeat reschedules itself forever; stop it before the next
-            # phase, or it keeps firing through everything that follows.
-            gaps["stop"] = True
-            phase6_panes()
+def phase_hero(host):
+    """Status flips under the readers. Recording figures must never show in a
+    state that has none - v3 once drew its timer over the other panes."""
+    flags = {"disconnected": (False, False, False), "idle": (True, False, False),
+             "recording": (True, True, False), "paused": (True, True, True)}
 
-        beat()
-        app.root.after(10, pump_logs)
+    def set_state(state):
+        with host._state_lock:
+            (host._obs_connected, host._is_recording, host._is_paused) = flags[state]
 
-    def phase6_panes():
-        """Every pane, repeatedly, with the ribbon and forecast live.
+    host._monitoring_paused = False
+    host._tray_elapsed = "00:01:00"
+    host._last_written_bytes = 5_000_000
+    wrong = []
+    for i in range(200):
+        state = random.choice(list(flags))
+        set_state(state)
+        shown = any(host.hero_readouts().values())
+        if host.hero_state() != state or shown != (state in ("recording", "paused")):
+            wrong.append((i, state, host.hero_state(), shown))
+    check("hero: 200 state changes, state and figures agree", not wrong, wrong[:3])
 
-        View switching is one itemconfigure per tag, but the panes now carry
-        canvas images (ribbon blocks, thumbnails) that are rebuilt rather than
-        toggled - so churning them is what would expose a leak.
-        """
-        callback_errors.clear()
-        reached.add("panes")
-        before_items = len(app.bg.find_all())
-        for _ in range(40):
-            for view in gui.RAIL_VIEWS:
-                app._show_view(view)
-        app._show_view("dashboard")
-        after_items = len(app.bg.find_all())
-        check("panes: 200 view switches leak no canvas items",
-              after_items <= before_items + 40,
-              f"{before_items} -> {after_items}")
-        check("panes: no callback exceptions", not callback_errors,
-              callback_errors[0].splitlines()[-1] if callback_errors else "clean")
+    raised = []
+    done = threading.Event()
 
-        # The ribbon re-renders from scratch each time; 60 refreshes across all
-        # three ranges must not accumulate items either.
-        app._show_view("clips")
-        app.root.update()
-        # Render once *with* data before measuring. The ribbon was built when
-        # the log was empty, so counting from there measures the spans it
-        # legitimately drew, not a leak.
-        app._set_ribbon_range("Session")
-        app.root.update()
-        start_items = len(app.bg.find_all())
-        for i in range(60):
-            app._set_ribbon_range(dv.RIBBON_RANGES[i % len(dv.RIBBON_RANGES)])
-        app._set_ribbon_range("Session")
-        check("ribbon: 60 range switches leak nothing",
-              len(app.bg.find_all()) <= start_items + 30,
-              f"{start_items} -> {len(app.bg.find_all())}")
-        app._show_view("dashboard")
-        phase7_hero()
+    def reader():
+        try:
+            while not done.is_set():
+                host.hero_state()
+                host.hero_readouts()
+                host.tray_status()
+        except Exception as exc:
+            raised.append(repr(exc))
 
-    def phase7_hero():
-        """Hero state churn - the bug that put the timer over other panes."""
-        callback_errors.clear()
-        reached.add("hero")
-        states = ["watching", "recording", "paused", "disconnected"]
-        for i in range(200):
-            app._set_hero_state(states[i % 4])
-        check("hero: 200 state changes, no exceptions", not callback_errors,
-              callback_errors[0].splitlines()[-1] if callback_errors else "clean")
+    threads = [threading.Thread(target=reader) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for _ in range(2000):
+        set_state(random.choice(list(flags)))
+    done.set()
+    for t in threads:
+        t.join()
+    check("hero: readers survive 2000 concurrent changes", not raised, raised[:2])
 
-        # Away from the dashboard, no hero item may be visible in ANY state -
-        # _poll_obs_status calls _set_hero_state once a second, so this is the
-        # exact path that leaked the elapsed timer onto the Macropad pane.
-        app._show_view("macropad")
-        leaked = []
-        for state in states:
-            app._set_hero_state(state)
-            for cap, val in app._readouts.values():
-                for item in (cap, val):
-                    if app.bg.itemcget(item, "state") != "hidden":
-                        leaked.append((state, item))
-            if app.bg.itemcget(app._pause_btn_win, "state") != "hidden":
-                leaked.append((state, "pause button"))
-        check("hero: nothing bleeds through on another pane", not leaked, leaked[:4])
-        app._show_view("dashboard")
-        app._set_hero_state("watching")
-        check("hero: readouts come back on the dashboard",
-              app.bg.itemcget(app._pause_btn_win, "state") == "normal")
-        phase8_palette()
 
-    def phase8_palette():
-        """The palette against a large, hostile row set."""
-        callback_errors.clear()
-        reached.add("palette")
-        from obsauto import palette as pal
-        rows = [pal.Row(random.choice(pal.GROUP_ORDER), f"Row {i} " + "".join(
-                    random.choice("abcdefg ") for _ in range(20)),
-                    lambda: None, hint=f"hint{i}", recency=random.random())
-                for i in range(2000)]
-        queries = ["", "a", "ab", "abc", "zzz", "row", "r o w", "  ", "é",
-                   "a" * 40, "hint199", "ROW 1"]
-        worst = 0.0
-        for query in queries:
-            t0 = time.perf_counter()
-            grouped = pal.search(rows, query)
-            worst = max(worst, time.perf_counter() - t0)
-            flat = pal.flatten(grouped)
-            if len(flat) > pal.MAX_ROWS:
-                check("palette: row cap held", False, len(flat))
-                break
-        else:
-            check("palette: row cap held across every query", True,
-                  f"worst search {worst * 1000:.1f}ms over 2000 rows")
-        check("palette: search stays interactive", worst < 0.25,
-              f"{worst * 1000:.1f}ms")
-        check("palette: a hostile query returns nothing, not an error",
-              pal.search(rows, "\x00\x01") == [])
-        phase9_done()
+def phase_palette():
+    """The palette against a large, hostile row set."""
+    from obsauto import palette as pal
+    rows = [pal.Row(random.choice(pal.GROUP_ORDER), f"Row {i} " + "".join(
+                random.choice("abcdefg ") for _ in range(20)),
+                lambda: None, hint=f"hint{i}", recency=random.random())
+            for i in range(2000)]
+    queries = ["", "a", "ab", "abc", "zzz", "row", "r o w", "  ", "é",
+               "a" * 40, "hint199", "ROW 1"]
+    worst = 0.0
+    for query in queries:
+        t0 = time.perf_counter()
+        grouped = pal.search(rows, query)
+        worst = max(worst, time.perf_counter() - t0)
+        flat = pal.flatten(grouped)
+        if len(flat) > pal.MAX_ROWS:
+            check("palette: row cap held", False, len(flat))
+            break
+    else:
+        check("palette: row cap held across every query", True,
+              f"worst search {worst * 1000:.1f}ms over 2000 rows")
+    check("palette: search stays interactive", worst < 0.25,
+          f"{worst * 1000:.1f}ms")
+    check("palette: a hostile query returns nothing, not an error",
+          pal.search(rows, "\x00\x01") == [])
 
-    def phase9_done():
-        check("all GUI phases ran",
-              reached >= {"grid", "flood", "panes", "hero", "palette"},
-              sorted(reached))
-        app.root.quit()
 
-    app.root.after(50, phase3_connection)
-    app.root.after(120000, app.root.quit)  # global safety net
-    app.root.mainloop()
-    app.root.destroy()
+def phase_host():
+    host = make_host()
+    try:
+        phase_connection(host)
+        phase_log_flood(host)
+        phase_hero(host)
+        phase_palette()
+    finally:
+        host._quitting = True      # any pending reconnect timer gives up
 
 
 # ======================================================================
@@ -747,9 +668,9 @@ def main():
     print("=" * 70)
     phase_thumbs()
     print("\n" + "=" * 70)
-    print("PHASE 3-9: GUI - connection, grid, log flood, panes, hero, palette")
+    print("PHASE 3-6: v4 host - connection, log flood, status, palette")
     print("=" * 70)
-    phase_gui()
+    phase_host()
 
     print("\n" + "=" * 70)
     passed = sum(1 for _, p, _ in results if p)

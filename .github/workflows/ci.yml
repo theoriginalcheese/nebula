@@ -62,7 +62,7 @@ jobs:
 
   # The stress harness (tests/stress_test.py) is not test_*-prefixed, so
   # run_tests never picks it up - deliberate: it takes minutes, uses random
-  # seeds, and drives real Tk windows. It still deserves a regular run, so:
+  # seeds, and churns the v4 host. It still deserves a regular run, so:
   # nightly + manual only, never on push.
   stress:
     runs-on: windows-latest
