@@ -33,28 +33,25 @@ for phrase in (
     "Ready when you are",
     "Is this a game?",
     "Stream to this phone",
-    "Delete this clip from Studio PC and nas-vault?",
-    "Save as new clip",
+    "Save part",
+    "Stop recording?",
     "Steam auto-classifies",
     "When a game launches",
     "It’s a game —",
     "Studio PC is offline",
     "OBS isn’t connected on Studio PC",
-    "Launch on PC",
     "Earth",
     "Moonrise",
     "Solar live",
     "kSecClassGenericPassword",
-    "clip.delete",
     "session.start",
     "app.classify",
 ):
     check("ios app contains %s" % phrase, phrase in TEXT)
 
-check(
-    "the only file removal is a temporary share copy",
-    TEXT.count("removeItem") == 1 and "temporaryDirectory" in TEXT,
-)
+check("the phone never asks to delete or trim a recording", "clip.delete" not in TEXT and "clip.trim" not in TEXT)
+# A shared video's temporary copy, old widget pictures, the widget's cached feed.
+check("the phone only removes its own three temporary files", TEXT.count("removeItem") == 3, TEXT.count("removeItem"))
 check("phone preferences are not in the keychain store", "UserDefaults" not in TEXT)
 
 # Remote: the stream control opens the Moonlight app, never an App Store search,
