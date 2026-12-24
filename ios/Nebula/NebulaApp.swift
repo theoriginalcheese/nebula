@@ -27,10 +27,10 @@ struct NebulaApp: App {
         }
     }
 
-    static let refresh = "app.nebula.refresh"
+    nonisolated static let refresh = "app.nebula.refresh"
 
     /// iOS decides when, if at all. It only keeps the lock screen card honest.
-    static func planRefresh() {
+    nonisolated static func planRefresh() {
         let ask = BGAppRefreshTaskRequest(identifier: refresh)
         ask.earliestBeginDate = Date().addingTimeInterval(15 * 60)
         try? BGTaskScheduler.shared.submit(ask)

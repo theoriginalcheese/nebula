@@ -6,7 +6,7 @@ import UIKit
 struct StudioFeed: Codable, Equatable {
     struct Named: Codable, Equatable { var id: String?; var name: String }
     struct Out: Codable, Equatable { var resolution: String; var fps: Double; var encoder: String }
-    struct Last: Codable, Equatable { var game: Named; var endedAt: Date; var duration: Double? }
+    struct Last: Codable, Equatable { var game: Named?; var endedAt: Date; var duration: Double? }
     struct Session: Codable, Equatable {
         var state: String
         var game: Named?

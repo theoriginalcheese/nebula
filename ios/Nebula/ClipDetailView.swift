@@ -590,6 +590,10 @@ struct ClipDetailView: View {
             player?.pause()
             playing = false
         } else {
+            if let length = clip.duration, position >= length - 0.5 {
+                position = 0
+                player?.seek(to: .zero)
+            }
             player?.play()
             playing = true
         }

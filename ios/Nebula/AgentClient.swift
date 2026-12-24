@@ -14,6 +14,8 @@ final class AgentClient {
     private var stopped = true
     private var attempt = 0
     private var reconnecting = false
+    /// Goes up with every connection, so a retry planned before it is dropped.
+    private var opening = 0
     private var waiters: [String: (Result<[String: Any], String>) -> Void] = [:]
 
     func start(_ endpoint: StudioEndpoint) {
@@ -51,6 +53,7 @@ final class AgentClient {
         queue.async {
             self.stopped = true
             self.reconnecting = false
+            self.opening += 1
             self.failWaiters("Studio PC is offline.")
             self.task?.cancel(with: .goingAway, reason: nil)
             self.task = nil
@@ -92,6 +95,8 @@ final class AgentClient {
     }
 
     private func open() {
+        opening += 1
+        reconnecting = false
         guard !stopped, let endpoint, let url = endpoint.socketURL else { return }
         task?.cancel(with: .goingAway, reason: nil)
         session?.invalidateAndCancel()
@@ -204,8 +209,9 @@ final class AgentClient {
         reconnecting = true
         let delay = min(15.0, 0.5 * pow(2.0, Double(attempt)))
         attempt += 1
+        let planned = opening
         queue.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self else { return }
+            guard let self, self.opening == planned else { return }
             self.reconnecting = false
             guard !self.stopped else { return }
             self.open()

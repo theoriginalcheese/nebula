@@ -240,12 +240,27 @@ final class AppModel: ObservableObject {
         WidgetCenter.shared.reloadAllTimelines()
     }
 
+    /// iOS shows no prompt from underneath an open sheet, so close it first.
+    private func overSheets(_ show: @escaping (AppModel) -> Void) {
+        guard settingsPresented || addGame || classifyID != nil else {
+            show(self)
+            return
+        }
+        settingsPresented = false
+        addGame = false
+        classifyID = nil
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            show(self)
+        }
+    }
+
     /// `text` is what a paste button was given. Nothing is saved until the
     /// person agrees to the address.
     func offerPairing(_ text: String) {
         if let offer = EndpointDraft.parse(text) {
             notice = nil
-            pairOffer = offer
+            overSheets { $0.pairOffer = offer }
         } else {
             notice = "That isn’t a Nebula pairing code."
         }
@@ -482,7 +497,7 @@ final class AppModel: ObservableObject {
             if piece == "pause" {
                 session(studio?.session.state == "paused" ? "session.resume" : "session.pause")
             } else if piece == "stop", studio?.session.recording == true {
-                confirmStop = true
+                overSheets { $0.confirmStop = true }
             }
         case "pair":
             offerPairing(url.absoluteString)

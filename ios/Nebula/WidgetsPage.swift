@@ -16,6 +16,12 @@ struct WidgetsPage: View {
                 .foregroundStyle(Theme.ink2)
                 .fixedSize(horizontal: false, vertical: true)
 
+            if moment.trust != .live {
+                PrimaryPill(title: "Try again", system: "arrow.clockwise", compact: true) {
+                    Task { await look() }
+                }
+            }
+
             shelf("Studio") {
                 tile(.systemSmall) { StudioWidgetView(moment: moment, family: .systemSmall) } ground: { StudioSky(warm: warm) }
                 tile(.systemMedium) { StudioWidgetView(moment: moment, family: .systemMedium) } ground: { StudioSky(warm: warm) }
@@ -96,6 +102,8 @@ struct WidgetsPage: View {
         default: CGSize(width: 158, height: 158)
         }
         return content()
+            // A picture of the widget: its buttons only work on the Home Screen.
+            .allowsHitTesting(false)
             .padding(16)
             .frame(width: size.width, height: size.height)
             .background(ground())

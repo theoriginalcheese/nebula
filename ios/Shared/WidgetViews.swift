@@ -383,7 +383,7 @@ struct StudioWidgetView: View {
                 line(feed.gameName, Theme.ink)
                 note(feed)
             } else if let feed {
-                Text(feed.session.state == "bufferOnly" ? feed.gameName : (feed.session.lastSession?.game.name ?? "Nothing recorded yet"))
+                Text(feed.session.state == "bufferOnly" ? feed.gameName : (feed.session.lastSession?.game?.name ?? "Nothing recorded yet"))
                     .font(.system(size: clock * 0.62, weight: .semibold))
                     .foregroundStyle(Theme.ink)
                     .lineLimit(2)
@@ -458,7 +458,7 @@ struct StudioWidgetView: View {
                 WidgetClock(moment: moment, size: 22)
                 Text(feed.gameName).font(.system(size: 12)).lineLimit(1)
             } else {
-                Text(feed?.session.lastSession?.game.name ?? "Nebula").font(.system(size: 15, weight: .medium)).lineLimit(1)
+                Text(feed?.session.lastSession?.game?.name ?? "Nebula").font(.system(size: 15, weight: .medium)).lineLimit(1)
                 Text(moment.ageLine ?? "\(free) free").font(.system(size: 12)).lineLimit(1)
             }
         }
