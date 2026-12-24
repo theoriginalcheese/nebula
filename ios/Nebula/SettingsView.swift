@@ -191,7 +191,7 @@ struct SettingsRoot: View {
                         .frame(width: Theme.Size.settingsPCBadge, height: Theme.Size.settingsPCBadge)
 
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Studio PC")
+                            Text(model.studioHost)
                                 .font(Theme.TypeScale.cardTitle)
                                 .foregroundStyle(Theme.ink)
                             HStack(spacing: 6) {
@@ -661,7 +661,7 @@ struct SettingsPage: View {
         VStack(alignment: .leading, spacing: Theme.Space.sectionGap) {
             ReadingSurface(radius: Theme.Radius.settingsGroup) {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("\(model.studio?.games.count ?? 0) games classified on Studio PC")
+                    Text("\(StudioFormat.count(model.studio?.games.count ?? 0, "game")) sorted on \(model.studioHost)")
                         .font(Theme.TypeScale.rowTitle)
                         .foregroundStyle(Theme.ink)
                     Text("Steam library installs auto-classify. Unknown fullscreen apps trigger a one-time prompt on your PC and this phone.")

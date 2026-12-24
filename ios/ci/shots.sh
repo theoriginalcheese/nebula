@@ -20,8 +20,12 @@ shot() { # name tab layout background
   SIMCTL_CHILD_NEBULA_DEMO_HOST=127.0.0.1 SIMCTL_CHILD_NEBULA_DEMO_TOKEN=demo-device \
   SIMCTL_CHILD_NEBULA_DEMO_TAB="$2" SIMCTL_CHILD_NEBULA_DEMO_LAYOUT="${3:-}" \
   SIMCTL_CHILD_NEBULA_DEMO_BG="${4:-}" xcrun simctl launch "$UDID" app.nebula.mobile
-  sleep "${WAIT:-6}"
+  sleep "${WAIT:-16}"
   xcrun simctl io "$UDID" screenshot --type=png "$OUT/$1.png"
+}
+widgets() { # name: the pictures the Widgets page made of itself
+  mkdir -p "$OUT/widgets-$1"
+  cp "$(xcrun simctl get_app_container "$UDID" app.nebula.mobile data)"/tmp/widgets/*.png "$OUT/widgets-$1/"
 }
 source ci/shotlist.sh
 pkill -f demo_studio.py || true

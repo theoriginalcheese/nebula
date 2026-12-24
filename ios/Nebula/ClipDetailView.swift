@@ -295,7 +295,7 @@ struct ClipDetailView: View {
                 Text(shortDuration(position))
                     .foregroundStyle(tone.tertiary)
                 Spacer()
-                Text("\(clip.highlights.count) highlights")
+                Text(StudioFormat.count(clip.highlights.count, "highlight"))
                     .foregroundStyle(tone.tertiary)
                 Spacer()
                 Text(clip.duration == nil ? "—" : shortDuration(total))
@@ -386,7 +386,7 @@ struct ClipDetailView: View {
         case .done:
             HStack(spacing: 6) {
                 Circle().fill(Theme.teal).frame(width: 7, height: 7)
-                Text(clip.locations.contains("pc") ? "\(target) + Studio PC" : target)
+                Text(clip.locations.contains("pc") ? "\(target) + \(model.studioHost)" : target)
                     .font(Theme.TypeScale.factMedium)
                     .foregroundStyle(Theme.teal)
             }
@@ -399,12 +399,12 @@ struct ClipDetailView: View {
             if clip.locations.contains("nas") {
                 HStack(spacing: 6) {
                     Circle().fill(Theme.teal).frame(width: 7, height: 7)
-                    Text(clip.locations.contains("pc") ? "\(target) + Studio PC" : target)
+                    Text(clip.locations.contains("pc") ? "\(target) + \(model.studioHost)" : target)
                         .font(Theme.TypeScale.factMedium)
                         .foregroundStyle(Theme.teal)
                 }
             } else {
-                Text("Studio PC")
+                Text(model.studioHost)
                     .font(Theme.TypeScale.factMedium)
                     .foregroundStyle(Theme.ink)
             }
@@ -622,7 +622,7 @@ struct ClipDetailView: View {
     private func copyFilePath(_ clip: Clip) {
         let joined = "\(clip.folder)/\(clip.file)"
         if joined.contains(":\\") || clip.folder.contains(":") || clip.file.contains(":") {
-            model.toast("That path stays on Studio PC.")
+            model.toast("That path stays on \(model.studioHost).")
             return
         }
         UIPasteboard.general.string = joined

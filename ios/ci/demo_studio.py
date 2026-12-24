@@ -74,6 +74,7 @@ def build(state):
         demo._begin("record")
         demo.session["startedAt"] = agent_mod._iso(now - timedelta(minutes=42, seconds=17))
         demo.session["bytesWritten"] = 15_300_000_000
+        demo.session["replayArmed"] = True
         if state == "paused":
             demo.session.update(state="paused", pausedAt=agent_mod._iso(now))
     else:

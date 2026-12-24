@@ -623,7 +623,7 @@ struct NowView: View {
             HStack(alignment: .firstTextBaseline) {
                 Eyebrow(text: "This week")
                 Spacer(minLength: 4)
-                Text(clipCount.map { "\($0) clips" } ?? "—")
+                Text(clipCount.map { StudioFormat.count($0, "clip") } ?? "—")
                     .font(Theme.TypeScale.caption)
                     .foregroundStyle(tone.tertiary)
             }
@@ -716,7 +716,7 @@ struct NowView: View {
                 .frame(height: 5)
 
                 Text(bytesRemaining.map {
-                    "\(active.count) clips · \(StudioFormat.bytes($0)) left"
+                    "\(StudioFormat.count(active.count, "clip")) · \(StudioFormat.bytes($0)) left"
                 } ?? "\(active.count) queued")
                     .font(Theme.TypeScale.caption)
                     .foregroundStyle(tone.tertiary)

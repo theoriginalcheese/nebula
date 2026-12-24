@@ -135,17 +135,21 @@ struct Clip: Codable, Equatable, Identifiable {
     var thumbnailURL: String?
     var writing: Bool
 
-    /// The name on the card. A mark the PC actually sent wins; otherwise the
-    /// file's own name, which is the recording's name. Never a made-up
-    /// "Gameplay" suffix.
+    /// The name on the card: a mark the PC sent, or else the game. Recordings
+    /// are named after the second they began, which the date line says better.
     var label: String {
         if let mark = highlights.first(where: { ($0.label ?? "").isEmpty == false })?.label {
             return mark
         }
-        if kind == "replay" { return "Replay" }
-        let stem = (file as NSString).deletingPathExtension
-        if stem.isEmpty == false { return stem }
-        return "—"
+        let name = game.name.isEmpty ? "Recording" : game.name
+        return kind == "replay" ? "\(name) replay" : name
+    }
+
+    /// The name in a list that is already about one game.
+    var rowLabel: String {
+        if let mark = highlights.first(where: { ($0.label ?? "").isEmpty == false })?.label { return mark }
+        let when = createdAt.map { StudioFormat.dayAndTime($0, now: Date()) } ?? (file as NSString).deletingPathExtension
+        return kind == "replay" ? "\(when) · Replay" : when
     }
 }
 

@@ -159,7 +159,7 @@ struct ShellView: View {
 
     private func gameSubtitle(for id: String) -> String? {
         guard let game = model.studio?.games.first(where: { $0.id == id }) else { return nil }
-        return "\(game.clipCount) clips · \(StudioFormat.bytes(game.bytes))"
+        return "\(StudioFormat.count(game.clipCount, "clip")) · \(StudioFormat.bytes(game.bytes))"
     }
 
     private func subtitle(_ item: PhoneTab) -> String? {
@@ -172,7 +172,7 @@ struct ShellView: View {
             let games = Set(clips.map(\.game.id)).count
             let knownBytes = clips.compactMap(\.bytes)
             let bytesText = knownBytes.isEmpty ? "—" : StudioFormat.bytes(knownBytes.reduce(0, +))
-            return "\(clips.count) clips · \(bytesText) · \(games) games"
+            return "\(StudioFormat.count(clips.count, "clip")) · \(bytesText) · \(StudioFormat.count(games, "game"))"
         case .remote:
             return "Moonlight · Tailscale"
         case .games:

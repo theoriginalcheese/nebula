@@ -1,6 +1,8 @@
 import Foundation
 
 enum StudioFormat {
+    static func count(_ n: Int, _ thing: String) -> String { "\(n) \(thing)\(n == 1 ? "" : "s")" }
+
     static func bytes(_ value: Int64?) -> String {
         // nil is unknown (an em dash); zero bytes is a real, known "0 MB".
         guard let value, value >= 0 else { return "—" }

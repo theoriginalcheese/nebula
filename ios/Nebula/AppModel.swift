@@ -145,6 +145,7 @@ final class AppModel: ObservableObject {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
                 self.requestedTab = .clips
                 self.clipRoute = self.studio?.clips.first?.id
+                return
             }
             if tab == "pair" { self.unpair() }
             self.requestedTab = PhoneTab(rawValue: tab.capitalized)

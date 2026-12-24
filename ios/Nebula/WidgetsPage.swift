@@ -78,7 +78,38 @@ struct WidgetsPage: View {
         } catch {
             moment = StudioMoment(date: Date(), feed: FeedCache.load(), trust: .old, picture: moment.picture)
         }
+        #if DEBUG
+        photograph()
+        #endif
     }
+
+    #if DEBUG
+    /// CI only: every widget as a picture, since a simulator can't be told to
+    /// put one on its Home Screen (ios/ci/shots.sh copies them out).
+    private func photograph() {
+        guard ProcessInfo.processInfo.environment["NEBULA_DEMO_HOST"] != nil else { return }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("widgets")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        func save<V: View>(_ name: String, _ view: V) {
+            let renderer = ImageRenderer(content: view.environment(\.colorScheme, .dark))
+            renderer.scale = 3
+            try? renderer.uiImage?.pngData()?.write(to: folder.appendingPathComponent("\(name).png"))
+        }
+        let sizes: [(String, WidgetFamily)] = [("small", .systemSmall), ("medium", .systemMedium), ("large", .systemLarge)]
+        for (size, family) in sizes {
+            save("studio-\(size)", tile(family) { StudioWidgetView(moment: moment, family: family) } ground: { StudioSky(warm: warm) })
+            guard family != .systemLarge else { continue }
+            save("clip-\(size)", tile(family) { ClipWidgetView(moment: moment, family: family) } ground: { ClipWidgetView.backdrop(moment) })
+            save("week-\(size)", tile(family) { WeekWidgetView(moment: moment, family: family) } ground: { StudioSky() })
+        }
+        save("storage-small", tile(.systemSmall) { StorageWidgetView(moment: moment, family: .systemSmall) } ground: { StudioSky() })
+        let unpaired = StudioMoment(date: Date(), feed: nil, trust: .unpaired)
+        save("studio-unpaired", tile(.systemSmall) { StudioWidgetView(moment: unpaired, family: .systemSmall) } ground: { StudioSky() })
+        save("lock-rectangular", StudioWidgetView(moment: moment, family: .accessoryRectangular).frame(width: 172, height: 76).background(Color.black))
+        save("lock-circular", StudioWidgetView(moment: moment, family: .accessoryCircular).frame(width: 76, height: 76).background(Color.black))
+        save("lock-storage", StorageWidgetView(moment: moment, family: .accessoryCircular).frame(width: 76, height: 76).background(Color.black))
+    }
+    #endif
 
     private func shelf<Tiles: View>(_ title: String, @ViewBuilder tiles: () -> Tiles) -> some View {
         VStack(alignment: .leading, spacing: 12) {

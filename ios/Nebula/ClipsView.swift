@@ -313,7 +313,7 @@ struct ClipsView: View {
                                     .font(Theme.TypeScale.controlSemibold)
                                     .foregroundStyle(Theme.ink)
                                     .lineLimit(1)
-                                Text("\(game.clipCount) clips · \(StudioFormat.bytes(game.bytes))")
+                                Text("\(StudioFormat.count(game.clipCount, "clip")) · \(StudioFormat.bytes(game.bytes))")
                                     .font(Theme.TypeScale.captionRegularTabular)
                                     .foregroundStyle(Theme.ink2)
                                     .lineLimit(1)
@@ -386,7 +386,7 @@ struct ClipsView: View {
                                     )
 
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(clip.label)
+                                    Text(clip.rowLabel)
                                         .font(Theme.TypeScale.rowLabel)
                                         .foregroundStyle(Theme.ink)
                                         .lineLimit(1)

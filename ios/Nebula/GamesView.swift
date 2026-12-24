@@ -96,7 +96,7 @@ struct GamesView: View {
                         }
 
                         VStack(alignment: .leading, spacing: 2) {
-                            Eyebrow(text: "New app on Studio PC", color: Theme.violetLight)
+                            Eyebrow(text: "New app on \(model.studioHost)", color: Theme.violetLight)
                             Text("Is this a game?")
                                 .font(Theme.TypeScale.promptTitle)
                                 .foregroundStyle(Theme.ink)
@@ -407,12 +407,12 @@ struct ClassifySheet: View {
                             if let seen = item.seenAt {
                                 TimelineView(.periodic(from: .now, by: 1.0)) { context in
                                     Eyebrow(
-                                        text: "New app on Studio PC · \(StudioFormat.relative(seen, now: context.date))",
+                                        text: "New app on \(model.studioHost) · \(StudioFormat.relative(seen, now: context.date))",
                                         color: Theme.violetLight
                                     )
                                 }
                             } else {
-                                Eyebrow(text: "New app on Studio PC", color: Theme.violetLight)
+                                Eyebrow(text: "New app on \(model.studioHost)", color: Theme.violetLight)
                             }
                             Text("Is this a game?")
                                 .font(Theme.TypeScale.sheetTitle)
