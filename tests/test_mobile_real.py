@@ -633,6 +633,37 @@ check("mobile_real never removes or renames a file",
 check("a thumbnail spare file keeps a .jpg suffix ffmpeg will accept",
       ".part.jpg" in source and 'dest + ".part"' not in source)
 
+# A game's picture: only what the window already cached, only by its own name.
+from obsauto import game_art, paths
+with tempfile.TemporaryDirectory() as root:
+    kept, paths.APP_DIR = paths.APP_DIR, root
+    try:
+        blank = mobile_real._game_art("Sifu")
+        check("a game with no cached picture says so",
+              blank == {"coverURL": None, "coverFocus": None, "coverColour": None}, blank)
+        webp = b"RIFF\x04\0\0\0WEBP"
+        game_art._write_atomic(root, "Sifu", {
+            "name": "Sifu", "file": "../../secret.webp", "col": [255, 120, 60],
+            "fx": 0.4, "fy": 7, "_webp_bytes": webp})
+        art = mobile_real._game_art("Sifu")
+        name = game_art.slug("Sifu") + ".webp"
+        check("a cached picture is offered with its colour and focus",
+              art["coverURL"].startswith("/art/" + name + "?v=")
+              and art["coverColour"] == [255, 120, 60] and art["coverFocus"] == [0.4, 1.0], art)
+        studio = RealStudio.__new__(RealStudio)
+        check("its bytes are served by that name", studio.art_bytes(name) == webp)
+        with open(os.path.join(root, "secret.webp"), "wb") as fh:
+            fh.write(webp)
+        check("a picture request cannot name another file",
+              not any(studio.art_bytes(bad) for bad in (
+                  "../secret.webp", "secret.webp", r"..\secret.webp", name + "\n", None, "",
+                  name.replace(".webp", ".json"))))
+        with open(os.path.join(game_art.art_dir(root), name), "wb") as fh:
+            fh.write(b"<html>")
+        check("something that is not a picture is not served", studio.art_bytes(name) is None)
+    finally:
+        paths.APP_DIR = kept
+
 passed_all = all(ok for _, ok, _ in results)
 for name, ok, detail in results:
     print("%s  %-62s %s" % ("PASS" if ok else "FAIL", name, detail if not ok else ""))

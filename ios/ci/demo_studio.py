@@ -21,7 +21,7 @@ TOKEN = "demo-device"
 GAMES = [("zenless-zone-zero", "Zenless Zone Zero", "both"),
          ("sifu", "Sifu", "record"), ("hades-ii", "Hades II", "default"),
          ("forza-horizon-5", "Forza Horizon 5", "buffer")]
-TINTS = [((255, 150, 60), (40, 16, 70)), ((220, 60, 70), (22, 14, 40)),
+TINTS = [((255, 96, 150), (34, 12, 48)), ((255, 128, 58), (30, 14, 22)),
          ((60, 200, 170), (16, 24, 60)), ((120, 150, 255), (30, 14, 50))]
 
 
@@ -40,6 +40,50 @@ def still(index):
     return out.getvalue()
 
 
+def cover(index):
+    """Made-up scenery standing in for a game's art: a sun, ridges and a town.
+    Real game pictures are never put in this public repo."""
+    import random
+    from PIL import Image, ImageDraw, ImageFilter
+    hot, dark = TINTS[index % 4]
+    rnd = random.Random(index + 5)
+    wide, high = 1200, 675
+    img = Image.new("RGB", (wide, high))
+    draw = ImageDraw.Draw(img)
+    for y in range(high):
+        k = (y / high) ** 1.4
+        draw.line((0, y, wide, y), fill=tuple(int(d + (h * 0.75 - d) * k) for h, d in zip(hot, dark)))
+    glow = Image.new("RGB", (wide, high))
+    ImageDraw.Draw(glow).ellipse((620, 120, 980, 480), fill=hot)
+    glow = glow.filter(ImageFilter.GaussianBlur(50))
+    from PIL import ImageChops
+    img = ImageChops.screen(img, glow)
+    draw = ImageDraw.Draw(img)
+    draw.ellipse((690, 190, 910, 410), fill=tuple(int(c + (255 - c) * 0.7) for c in hot))
+    for layer in range(4):
+        shade = tuple(int((h * 0.5) * (1 - layer / 3.6) + d * 0.5) for h, d in zip(hot, dark))
+        x, base = 0, 380 + layer * 70
+        if index % 2 == 0:
+            while x < wide:
+                w = rnd.randint(40, 110)
+                top = base - rnd.randint(0, 130)
+                draw.rectangle((x, top, x + w, high), fill=shade)
+                for wy in range(top + 12, high, 22):
+                    for wx in range(x + 8, x + w - 8, 16):
+                        if rnd.random() < 0.16:
+                            draw.rectangle((wx, wy, wx + 5, wy + 8), fill=hot)
+                x += w
+        else:
+            points = [(0, high), (0, base)]
+            while x < wide:
+                x += rnd.randint(60, 170)
+                points.append((x, base - rnd.randint(-10, 130)))
+            draw.polygon(points + [(wide, high)], fill=shade)
+    out = io.BytesIO()
+    img.save(out, "WEBP", quality=82)
+    return out.getvalue()
+
+
 def build(state):
     now = datetime.now(timezone.utc)
     demo = agent_mod.seed_mock(now)
@@ -49,6 +93,10 @@ def build(state):
         row = agent_mod._game(gid, name, "steam" if i % 2 else "user", capture,
                               14 - i * 3, (92 - i * 21) * 10 ** 9,
                               now - timedelta(hours=5 * i + 1))
+        # The last one has no picture, so that look is checked as well.
+        if i < 3:
+            row.update(coverURL="/art/%s-0000000%d.webp?v=1" % (gid, i),
+                       coverFocus=[0.66, 0.45], coverColour=list(TINTS[i][0]))
         row["weekPlaytime"] = [(3600.0 * ((d * (i + 2) + i) % 4)) for d in range(7)]
         demo.games.append(row)
     demo.pending = [] if state == "recording" else demo.pending
@@ -66,6 +114,8 @@ def build(state):
                     thumbnailURL="/thumbs/%s.jpg" % cid)
         stills[cid + ".jpg"] = still(i)
     demo.thumb_bytes = stills.get
+    covers = {"%s-0000000%d.webp" % (row[0], i): cover(i) for i, row in enumerate(GAMES[:3])}
+    demo.art_bytes = covers.get
     demo.foreground = {"id": GAMES[0][0], "name": GAMES[0][1]}
     demo.peers = [{"name": "Studio-PC", "online": True, "isHost": True},
                   {"name": "nas", "online": True, "isHost": False},

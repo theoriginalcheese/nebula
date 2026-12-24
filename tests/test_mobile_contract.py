@@ -251,6 +251,25 @@ except Exception as exc:
 finally:
     stop.set()
 
+# A game's own picture goes the same way, and only with the phone's key.
+arty = seed_mock()
+arty.art_bytes = lambda name: b"RIFF\x04\0\0\0WEBP" if name == "sifu-00000000.webp" else None
+stop, port = serve_mock(arty)
+try:
+    link = "http://127.0.0.1:%d/art/sifu-00000000.webp?v=7" % port
+    with urllib.request.urlopen(urllib.request.Request(
+            link, headers={"Authorization": "Bearer " + MOCK_TOKEN}), timeout=3) as response:
+        check("a game's picture loads as webp",
+              response.headers["Content-Type"] == "image/webp"
+              and response.read().startswith(b"RIFF"))
+    try:
+        urllib.request.urlopen(link, timeout=3)
+        check("a game's picture needs the phone's key", False)
+    except urllib.error.HTTPError as exc:
+        check("a game's picture needs the phone's key", exc.code == 401, exc.code)
+finally:
+    stop.set()
+
 # The playback route on an agent that serves no files is a plain 404, and it
 # does not hang a client that was expecting a websocket upgrade.
 bare = seed_mock()

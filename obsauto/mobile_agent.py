@@ -110,6 +110,8 @@ def _game(gid, name, source, capture, count, size, moment):
         "clipCount": count,
         "bytes": size,
         "coverURL": None,
+        "coverFocus": None,
+        "coverColour": None,
         "lastPlayed": _iso(moment),
         "weekPlaytime": [0.0] * 7,
     }
@@ -737,7 +739,7 @@ def _thumb_get(header):
     if len(parts) < 2 or parts[0] != "GET":
         return False
     path = parts[1].split("?", 1)[0]
-    return path.startswith("/thumbs/")
+    return path.startswith(("/thumbs/", "/art/"))
 
 
 def _serve_thumb(conn, agent, header):
@@ -746,18 +748,19 @@ def _serve_thumb(conn, agent, header):
     first = header.split("\r\n", 1)[0]
     path = first.split(" ")[1].split("?", 1)[0] if " " in first else ""
     name = path.rsplit("/", 1)[-1]
-    getter = getattr(agent, "thumb_bytes", None)
+    art = path.startswith("/art/")
+    getter = getattr(agent, "art_bytes" if art else "thumb_bytes", None)
     data = getter(name) if callable(getter) else None
     if not data:
         conn.sendall(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
         return
     head = (
         "HTTP/1.1 200 OK\r\n"
-        "Content-Type: image/jpeg\r\n"
+        "Content-Type: image/%s\r\n"
         "Content-Length: %d\r\n"
         "Connection: close\r\n"
         "Cache-Control: private, max-age=86400\r\n"
-        "\r\n" % len(data)
+        "\r\n" % ("webp" if art else "jpeg", len(data))
     ).encode("ascii")
     conn.sendall(head + data)
 

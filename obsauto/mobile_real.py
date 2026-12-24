@@ -57,6 +57,7 @@ _WRITING_WINDOW_S = 20.0
 # Skipping the small ones keeps a probe from ever touching a fixture.
 _PROBE_MIN_BYTES = 100_000
 _THUMB_NAME = re.compile(r"^clip-[0-9a-f]{12}\.jpg$")
+_ART_NAME = re.compile(r"[a-z0-9-]{1,40}-[0-9a-f]{8}\.webp")
 _CLIP_ID = re.compile(r"^clip-[0-9a-f]{12}$")
 # How long a verdict on OBS's websocket port is reused, and how long one probe
 # may hold a phone request. A TCP connect to a local port is near-instant;
@@ -68,6 +69,34 @@ _SESSION_TAIL_BYTES = 4 * 1024 * 1024
 _PENDING_CONFIRMATIONS = 2
 _PENDING_CAP = 5
 _CLIP_CAP = 400
+
+
+def _game_art(name):
+    """Where the phone gets a game's own picture, the point in it to keep in
+    view and the colour the scene wears. The window finds and caches these;
+    the phone only shows what is already there."""
+    from . import game_art
+    from .paths import APP_DIR
+    blank = {"coverURL": None, "coverFocus": None, "coverColour": None}
+    meta = game_art.cached(APP_DIR, name)
+    if not meta or not meta.get("file"):
+        return blank
+    # The file's own name, never the one written in the json beside it.
+    stem = game_art.slug(name) + ".webp"
+    try:
+        stamp = int(os.path.getmtime(os.path.join(game_art.art_dir(APP_DIR), stem)))
+    except OSError:
+        return blank
+    try:
+        focus = [min(1.0, max(0.0, float(meta[key]))) for key in ("fx", "fy")]
+    except (KeyError, TypeError, ValueError):
+        focus = None
+    try:
+        colour = [min(255, max(0, int(part))) for part in meta["col"]]
+    except (KeyError, TypeError, ValueError):
+        colour = []
+    return {"coverURL": "/art/%s?v=%d" % (stem, stamp), "coverFocus": focus,
+            "coverColour": colour if len(colour) == 3 else None}
 
 
 class StoreError(Exception):
@@ -587,7 +616,7 @@ class RealStudio(MobileAgent):
                 "capture": capture if capture in classifier_mod.CAPTURE_MODES else "default",
                 "clipCount": slot["n"],
                 "bytes": slot["bytes"],
-                "coverURL": None,
+                **_game_art(name),
                 "lastPlayed": _iso(datetime.fromtimestamp(slot["last"], timezone.utc))
                 if slot["last"] else None,
                 "weekPlaytime": weeks.get(name.lower(), []),
@@ -1139,6 +1168,22 @@ class RealStudio(MobileAgent):
         except OSError:
             return None
         if not data.startswith(b"\xff\xd8"):
+            return None
+        return data
+
+    def art_bytes(self, name):
+        """A game's cached picture, or None. Same rule as the stills: the name
+        is a fixed pattern, so a request cannot choose a path."""
+        if not isinstance(name, str) or not _ART_NAME.fullmatch(name):
+            return None
+        from . import game_art
+        from .paths import APP_DIR
+        try:
+            with open(os.path.join(game_art.art_dir(APP_DIR), name), "rb") as fh:
+                data = fh.read(4_000_001)
+        except OSError:
+            return None
+        if len(data) > 4_000_000 or data[:4] != b"RIFF" or data[8:12] != b"WEBP":
             return None
         return data
 
