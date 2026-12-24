@@ -26,7 +26,7 @@ jobs:
     timeout-minutes: 70
     steps:
       - uses: actions/checkout@v4
-      - run: brew install xcodegen && python3 -m pip install --break-system-packages pillow
+      - run: bash ios/ci/xcodegen.sh && python3 -m pip install --break-system-packages pillow
       - name: Build for the simulator
         working-directory: ios
         run: |
@@ -34,7 +34,7 @@ jobs:
           set -o pipefail
           xcodebuild build -project Nebula.xcodeproj -scheme Nebula -configuration Debug \
             -destination 'generic/platform=iOS Simulator' -derivedDataPath build/dd \
-            CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLED=NO 2>&1 \
+            ARCHS="$(uname -m)" CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLED=NO 2>&1 \
             | tee build.log | grep -E "error:|warning: unre|BUILD" || { tail -40 build.log; exit 1; }
       - run: bash ios/ci/shots.sh
       - uses: actions/upload-artifact@v4
