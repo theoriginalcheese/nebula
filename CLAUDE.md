@@ -102,6 +102,7 @@ path named here that doesn't exist).
 | `spike/app.py` | `Api` | WebView backend: snapshot(), settings, clips, updates, palette; fault-isolated per-section payloads |
 | `spike/host.py` | `NebulaHost` | Window lifecycle, OBS connect/poll, transports, page GPU sleep (asleep/quiet), wake event, preview stills |
 | `spike/windows.py` | `NebulaWindows`, `DialController` | Toast and the K762 dial menu (own JS APIs), orphan reclaim, sleep_aux. The mini overlay is retired (`OverlayController.show()` returns) |
+| `spike/winsize.py` | `WindowSizer`, `opening_size()` | Sizes the frameless main window by moving its rectangle: edge drags, bigger/smaller steps, full screen. Never change its style bits, that blanks WebView2 |
 | `spike/dial.py` | `DialKnob`, `status_word`, `pause_label`, `open_pose`, `close_pose` | Knob swallow rules and the one open/close pose. No WebView |
 | `spike/taskbar_icon.py` | `start`, `_apply_icon` | Hover-only orbit animation for the taskbar button; static mark at rest |
 | `spike/gen_tokens.py` | - | Dev tool: regenerates `spike/web/tokens.css` from `design_v3.py` — run after changing tokens, commit the output |
