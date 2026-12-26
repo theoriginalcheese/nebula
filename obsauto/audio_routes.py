@@ -52,6 +52,7 @@ SOURCE_NAMES = {
     "opera.exe": "Opera",
     "spotify.exe": "Spotify",
     "discord.exe": "discord",
+    "rustcord.exe": "discord",
 }
 # WASAPI AudioSessionState.Active. Inactive and expired sessions are
 # apps that are open but not playing, and they are left alone.
@@ -182,7 +183,7 @@ def classify(item, game_exes=(), hooked_exes=()):
         return "browser"
     if exe in MUSIC_EXES or name == "spotify":
         return "music"
-    if exe == "discord.exe" or name == "discord":
+    if exe in ("discord.exe", "rustcord.exe") or name in ("discord", "rustcord"):
         return "discord"
     if exe in hooked_exes:
         return "blocked"
@@ -266,6 +267,8 @@ def _source_name(exe):
 def _window_class(exe):
     if exe == "firefox.exe":
         return "MozillaWindowClass"
+    if exe == "rustcord.exe":
+        return "Window Class"
     return "Chrome_WidgetWin_1"
 
 
@@ -433,7 +436,7 @@ def _added_category(exe):
         return "browser"
     if exe in MUSIC_EXES:
         return "music"
-    if exe == "discord.exe":
+    if exe in ("discord.exe", "rustcord.exe"):
         return "discord"
     return exe
 

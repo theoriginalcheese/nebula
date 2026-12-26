@@ -669,7 +669,7 @@ class Monitor:
         # decision point can notice the user said stop mid-flight.
         self._stop_epoch = 0
         self._audio_keep_alive = AudioKeepAlive(
-            config.get("keep_alive_audio_processes", ["discord.exe"]), on_log=self.log,
+            config.get("keep_alive_audio_processes", ["discord.exe", "rustcord.exe"]), on_log=self.log,
         )
         self._auto_pause_reason = None
         # Scene items we hid so Display Capture cannot show through Game

@@ -168,7 +168,7 @@ DEFAULTS = {
     # While any of these apps is producing audio (e.g. friends talking in a
     # Discord voice call), recording won't auto-pause even if you're locally
     # idle. Empty list disables the keep-alive.
-    "keep_alive_audio_processes": ["discord.exe"],
+    "keep_alive_audio_processes": ["discord.exe", "rustcord.exe"],
     # Global hotkey that toggles monitoring on/off from anywhere (even mid-
     # game). A `keyboard`-package binding string, e.g. "f12" or "ctrl+alt+r".
     # This is also the label drawn on the keycap hint in the title bar.

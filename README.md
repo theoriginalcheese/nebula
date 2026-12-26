@@ -183,7 +183,7 @@ These are the ones people usually change:
 | `default_capture_mode` | `record` | What a newly detected game does: `record`, `buffer` (replay buffer only) or `both` |
 | `idle_timeout_seconds` | `90` | Seconds without input before recording pauses |
 | `min_clip_seconds` | `15` | Shorter clips go to the Recycle Bin |
-| `keep_alive_audio_processes` | `discord.exe` | While one of these is making sound, idle doesn't pause the recording |
+| `keep_alive_audio_processes` | `discord.exe`, `rustcord.exe` | While one of these is making sound, idle doesn't pause the recording |
 | `toggle_hotkey` | `ctrl+alt+r` | Turns monitoring on and off from anywhere |
 | `replay_hotkey` | `f9` | Saves the replay buffer |
 | `replay_seconds` | `30` | Length of the replay buffer |

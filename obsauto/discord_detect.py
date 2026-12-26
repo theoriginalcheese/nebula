@@ -1,8 +1,8 @@
 """Detect whether Discord currently has an *active voice/video call*.
 
 Used by the monitor to hold a recording across game switches while Anthony is
-in a call with friends — not merely because Discord.exe is open in the
-background (the common case).
+in a call with friends — not merely because Discord or RustCord is open in
+the background (the common case).
 
 Signals, any one is enough:
   1. One Discord process holds a microphone and a speaker open at once. That
@@ -121,10 +121,14 @@ _CAPTURE = 1
 _DEVICE_STATE_ACTIVE = 1
 _SESSION_ACTIVE = 1
 
-_DISCORD_EXES = frozenset({"discord.exe", "discordptb.exe", "discordcanary.exe"})
+_DISCORD_EXES = frozenset({
+    "discord.exe", "discordptb.exe", "discordcanary.exe", "rustcord.exe",
+})
 # The Electron client window. Closing Discord to the tray hides this
 # window; it does not minimise it, and the call stays up.
 _CLIENT_CLASS = "Chrome_WidgetWin_1"
+# RustCord is a native window, not Electron. Its live class is "Window Class".
+_RUSTCORD_CLASS = "Window Class"
 
 
 def _discord_pids():
@@ -145,8 +149,9 @@ def _discord_pids():
 def _discord_hwnds(pids):
     """Discord client windows and their titles.
 
-    Only the Electron client window counts. Overlay traps, IME popups and
-    empty helper HWNDs are not a call signal. A visible client window wins.
+    Official Discord counts only the Electron client window. RustCord counts
+    its native "Window Class" window. Overlay traps, IME popups and empty
+    helper HWNDs are not a call signal. A visible client window wins.
     Closing Discord to the tray hides that window rather than minimising
     it, so a hidden client window is used when nothing is on screen.
     """
@@ -164,7 +169,7 @@ def _discord_hwnds(pids):
             return True
         cls = ctypes.create_unicode_buffer(256)
         user32.GetClassNameW(hwnd, cls, 256)
-        if cls.value != _CLIENT_CLASS:
+        if cls.value not in (_CLIENT_CLASS, _RUSTCORD_CLASS):
             return True
         length = user32.GetWindowTextLengthW(hwnd)
         buf = ctypes.create_unicode_buffer(length + 1)

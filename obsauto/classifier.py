@@ -36,7 +36,7 @@ DENYLIST = {
     "epicgameslauncher.exe", "epicwebhelper.exe", "eossoverlay.exe",
     "goggalaxy.exe", "goggalaxycommunication.exe",
     "battle.net.exe", "battlenethelper.exe",
-    "discord.exe", "discordptb.exe", "discordcanary.exe",
+    "discord.exe", "discordptb.exe", "discordcanary.exe", "rustcord.exe",
     "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe",
     "obs64.exe", "obs32.exe", "obs-studio.exe",
     "code.exe", "cursor.exe", "windowsterminal.exe", "cmd.exe", "powershell.exe",

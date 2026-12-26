@@ -19,6 +19,9 @@ def check(name, passed, detail=""):
 def run():
     dd._reset_cache_for_tests()
 
+    check("rustcord is a Discord client", "rustcord.exe" in dd._DISCORD_EXES)
+    check("rustcord window class is accepted", dd._RUSTCORD_CLASS == "Window Class")
+
     check("title Voice Connected matches",
           dd._title_says_call("Voice Connected - Discord"))
     check("title ordinary Discord does not match",

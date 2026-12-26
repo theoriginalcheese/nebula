@@ -72,6 +72,14 @@ def run():
     check("the split does not touch the mic mute", "muted" not in split["mini mic"])
     check("mic is alone on track 2", tracks_on(split["mini mic"]) == {2})
     check("discord is alone on track 3", tracks_on(split["discord"]) == {3})
+    rustcord = {
+        "name": "Rustcord", "kind": "wasapi_process_output_capture",
+        "window": "RustCord:Window Class:rustcord.exe", "muted": False,
+        "tracks": ar.track_map(range(1, 7)),
+    }
+    check("rustcord is discord audio", ar.classify(rustcord) == "discord")
+    rustcord_action = ar.plan([rustcord], False)[0]
+    check("rustcord is alone on track 3", tracks_on(rustcord_action) == {3})
 
     held = {item["name"]: item for item in ar.plan(inputs, keep_on_mix=True)}
     check("an open single-track file keeps discord on track 1",
