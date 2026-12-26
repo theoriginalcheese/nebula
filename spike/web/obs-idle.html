@@ -71,7 +71,7 @@ function Paper(cv,feed,w,h){
   import('https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js')
     .then(T=>{
       let gl;
-      try{gl=cv.getContext('webgl2',{alpha:false,antialias:false,powerPreference:'high-performance'})}
+      try{gl=cv.getContext('webgl2',{alpha:false,antialias:false,powerPreference:'low-power'})}
       catch(_){return fallback()}
       if(!gl)return fallback();
       build(T,gl);
@@ -79,7 +79,10 @@ function Paper(cv,feed,w,h){
   function build(T,gl){
     const V=T.Vector3,PI=Math.PI,tau=2*PI,{sin,cos}=Math,random=rnd(966);
     const jitter=n=>n*(random()*2-1);
-    const scale=Math.min(1.5,DPR),w=Math.round(W*scale),h=Math.round(H*scale);
+    // OBS captures this source at 1920×1080. Windows 150% scaling reports
+    // devicePixelRatio 1.5, which used to raster 2880×1620 and throw the
+    // extra pixels away. Draw the source size; CSS still fills the view.
+    const scale=1,w=Math.round(W*scale),h=Math.round(H*scale);
     const renderer=new T.WebGLRenderer({canvas:cv,context:gl,alpha:false});
     renderer.setSize(w,h,false);
     renderer.shadowMap.enabled=true;
@@ -705,13 +708,39 @@ function IdleFeed(){
  draw(0);
  api={c:c,FW:FW,FH:FH,ver:0,tick:function(t){var f=(t*6)|0;if(f!==last){last=f;draw(t);api.ver++}}};return api;
 }
-function idleTour(eng){var shots=['session','clips','session','games'],i=0;return setInterval(function(){i=(i+1)%shots.length;eng.setPage(shots[i])},16000)}
+function idleTour(eng){
+ var shots=['session','clips','session','games'],i=0,id=0,api;
+ function start(){if(!id)id=setInterval(function(){i=(i+1)%shots.length;eng.setPage(shots[i])},16000)}
+ function stop(){if(id){clearInterval(id);id=0}}
+ api={start:start,stop:stop};start();return api;
+}
 
 
 (function(){
  var q=new URLSearchParams(location.search),title=q.has('title')?q.get('title'):'Not recording',sub=q.has('sub')?q.get('sub'):'';
  var cap=document.querySelector('.cap');if(title){var b=document.createElement('b');b.textContent=title;cap.appendChild(b);if(sub){var s=document.createElement('span');s.textContent=sub;cap.appendChild(s)}}
- var eng=Paper(document.querySelector('canvas'),IdleFeed(),W,H);idleTour(eng);
- var t0=performance.now(),last=0;(function lp(n){var t=(n-t0)/1000,dt=t-last;if(dt>=1/eng.fps-0.004){last=t;eng.frame(t,Math.min(dt,0.1))}requestAnimationFrame(lp)})(t0);
+ var eng=Paper(document.querySelector('canvas'),IdleFeed(),W,H),tour=idleTour(eng);
+ var t0=performance.now(),last=0,raf=0,shown=true;
+ function asleep(){return document.hidden||!shown}
+ function lp(){
+  raf=0;
+  if(asleep())return;
+  var n=performance.now();
+  var t=(n-t0)/1000,dt=last?t-last:1/eng.fps;
+  last=t;
+  eng.frame(t,Math.min(dt,0.25));
+  raf=setTimeout(lp,Math.max(16,1000/eng.fps));
+ }
+ function kick(){
+  if(asleep()){tour.stop();if(raf){clearTimeout(raf);raf=0}return}
+  tour.start();
+  if(!raf)raf=setTimeout(lp,0);
+ }
+ document.addEventListener('visibilitychange',kick);
+ window.addEventListener('obsSourceVisibleChanged',function(ev){
+  shown=!(ev&&ev.detail&&ev.detail.visible===false);
+  kick();
+ });
+ kick();
 })();
 </script></body></html>

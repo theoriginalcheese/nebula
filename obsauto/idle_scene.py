@@ -12,7 +12,10 @@ Game Capture, audio captures and profiles keep working on the real scene.
 
 The idle scene is created once if it is missing: one Browser source pointing
 at ``obs/nebula-obs-idle.html`` next to Nebula. A scene that already exists is
-never edited, so you can restyle it in OBS.
+never rebuilt, so you can restyle it in OBS. The town page is still copied
+when it changes, and the Browser source is kept at 30 fps and unloaded when
+hidden. The page draws the source size, so Windows scaling does not raster
+extra pixels that OBS would throw away.
 
 ``GapTown`` covers the other empty picture: a Discord call keeps the file
 open after the game closes, and the closed game's window records as black.
@@ -35,6 +38,69 @@ GAP_HTML_NAME = "nebula-obs-gap.html"
 # A game that relaunches itself is back within a second or two.
 GAP_DELAY_S = 2.0
 _CAPTION_DEFAULT = ":'Not recording'"
+# OBS's Browser source defaults to 30 fps when fps_custom is off. Pin it so a
+# later OBS default cannot lift the town back to the canvas refresh rate.
+BROWSER_FPS = 30
+
+
+def browser_settings(path):
+    """Browser-source settings for the idle and gap towns.
+
+    shutdown=True unloads the page when OBS is not showing it, so a hidden
+    gap town (and the idle town during a recording) spends no CPU. The
+    town stays 1920×1080 at 30 fps, with the original shadows and MSAA.
+    """
+    return {
+        "is_local_file": True,
+        "local_file": path.replace("\\", "/"),
+        "width": 1920,
+        "height": 1080,
+        "fps": BROWSER_FPS,
+        "fps_custom": True,
+        "reroute_audio": False,
+        "shutdown": True,
+        "restart_when_active": False,
+    }
+
+
+def _tune_browser(obs, name, path, log=lambda msg: None):
+    """Point an existing Browser source at the current page and pinned settings."""
+    wanted = browser_settings(path)
+    try:
+        current = {}
+        getter = getattr(obs, "get_input_settings", None)
+        if getter:
+            current = getter(name) or {}
+        else:
+            payload = obs.call("GetInputSettings", {"inputName": name}) or {}
+            current = payload.get("inputSettings") or {}
+    except Exception:
+        current = {}
+    changed = any(current.get(key) != wanted[key] for key in wanted)
+    if not changed:
+        return False
+    try:
+        setter = getattr(obs, "set_input_settings", None)
+        if setter:
+            setter(name, wanted, overlay=True)
+        else:
+            obs.call("SetInputSettings", {
+                "inputName": name,
+                "inputSettings": wanted,
+                "overlay": True,
+            })
+        try:
+            obs.call("PressInputPropertiesButton", {
+                "inputName": name,
+                "propertyName": "refreshnocache",
+            })
+        except Exception:
+            pass
+        log("[Idle scene] Browser source '%s' now unloads when hidden." % name)
+        return True
+    except Exception as exc:
+        log("[Idle scene] Couldn't update '%s': %s" % (name, exc))
+        return False
 
 
 def bundled_html():
@@ -138,6 +204,8 @@ class GapTown:
             return False
         # Written every run, so a newer town reaches a layer made earlier.
         path = self._install(self.log) if create else None
+        if item is not None and path:
+            _tune_browser(self.obs, GAP_SOURCE_NAME, path, self.log)
         if item is None:
             if not path:
                 return False
@@ -146,16 +214,7 @@ class GapTown:
                     "sceneName": scene,
                     "inputName": GAP_SOURCE_NAME,
                     "inputKind": "browser_source",
-                    "inputSettings": {
-                        "is_local_file": True,
-                        "local_file": path.replace("\\", "/"),
-                        "width": 1920,
-                        "height": 1080,
-                        "fps_custom": False,
-                        "reroute_audio": False,
-                        "shutdown": False,
-                        "restart_when_active": False,
-                    },
+                    "inputSettings": browser_settings(path),
                     "sceneItemEnabled": False,
                 })
             except Exception:
@@ -323,9 +382,13 @@ class IdleScene:
                 if not self.obs.record_scene_name and others:
                     current = self._raw()
                     self._remember(current if current in others else others[0])
-                if name in names:
-                    return
                 path = install_html(self.log)
+                if name in names:
+                    # The scene stays as it is. The page and the pinned
+                    # Browser-source flags still have to reach an old install.
+                    if path:
+                        _tune_browser(self.obs, SOURCE_NAME, path, self.log)
+                    return
                 if not path:
                     return
                 self.obs.call("CreateScene", {"sceneName": name})
@@ -333,16 +396,7 @@ class IdleScene:
                     "sceneName": name,
                     "inputName": SOURCE_NAME,
                     "inputKind": "browser_source",
-                    "inputSettings": {
-                        "is_local_file": True,
-                        "local_file": path.replace("\\", "/"),
-                        "width": 1920,
-                        "height": 1080,
-                        "fps_custom": False,
-                        "reroute_audio": False,
-                        "shutdown": False,
-                        "restart_when_active": False,
-                    },
+                    "inputSettings": browser_settings(path),
                     "sceneItemEnabled": True,
                 })
                 self.log("[Idle scene] Added the '%s' scene to OBS. Nothing else "

@@ -17,6 +17,8 @@ class FakeOBS:
         self.current = current
         self.calls = []
         self.inputs = []
+        self.input_settings = {}
+        self.settings_updates = []
         self.idle_scene_name = None
         self.record_scene_name = None
         self.before_start_record = None
@@ -36,6 +38,23 @@ class FakeOBS:
             return {}
         if request == "CreateInput":
             self.inputs.append(data)
+            self.input_settings[data["inputName"]] = dict(data.get("inputSettings") or {})
+            return {}
+        if request == "GetInputSettings":
+            name = data["inputName"]
+            return {"inputSettings": dict(self.input_settings.get(name) or {})}
+        if request == "SetInputSettings":
+            name = data["inputName"]
+            current = dict(self.input_settings.get(name) or {})
+            incoming = data.get("inputSettings") or {}
+            if data.get("overlay", True):
+                current.update(incoming)
+            else:
+                current = dict(incoming)
+            self.input_settings[name] = current
+            self.settings_updates.append(data)
+            return {}
+        if request == "PressInputPropertiesButton":
             return {}
         if request == "StartRecord":
             self.started.append(self.current)
@@ -73,14 +92,29 @@ def test_creates_scene_once_with_browser_source():
     src = obs.inputs[0]
     assert src["inputKind"] == "browser_source"
     assert src["inputSettings"]["local_file"].endswith("p.html")
+    assert src["inputSettings"]["shutdown"] is True
+    assert src["inputSettings"]["fps_custom"] is True
+    assert src["inputSettings"]["fps"] == 30
     assert cfg["idle_scene_record_scene"] == "Game"
 
 
 def test_existing_scene_is_left_alone():
-    obs, cfg, sw, _ = make(scenes=("Game", "Nebula Idle"))
-    sw.ensure()
+    real = idle_scene.install_html
+    idle_scene.install_html = lambda log: "C:/somewhere/p.html"
+    try:
+        obs, cfg, sw, _ = make(scenes=("Game", "Nebula Idle"))
+        obs.input_settings["Nebula Idle Scene"] = {
+            "local_file": "C:/somewhere/p.html",
+            "shutdown": False,
+            "fps_custom": False,
+        }
+        sw.ensure()
+    finally:
+        idle_scene.install_html = real
     assert not obs.inputs
     assert not any(c[0] == "CreateScene" for c in obs.calls)
+    assert obs.input_settings["Nebula Idle Scene"]["shutdown"] is True
+    assert obs.input_settings["Nebula Idle Scene"]["fps"] == 30
 
 
 def test_goes_idle_when_nothing_records_and_back_for_a_game():
@@ -242,6 +276,8 @@ def test_gap_layer_is_added_hidden_to_the_recording_scene():
     assert len(obs.inputs) == 1
     assert obs.inputs[0]["sceneName"] == "Game"
     assert obs.inputs[0]["sceneItemEnabled"] is False
+    assert obs.inputs[0]["inputSettings"]["shutdown"] is True
+    assert obs.inputs[0]["inputSettings"]["fps"] == 30
     assert obs.toggles == []
 
 
@@ -357,7 +393,8 @@ def test_gap_retries_after_obs_refuses():
     obs.fail = True
     gap.tick(recording=True, game_gone=True, in_call=True)
     gap.tick(recording=True, game_gone=True, in_call=True)
-    assert len(logs) == 1             # one line, not one per second
+    fails = [m for m in logs if "Between-games town failed" in m]
+    assert len(fails) == 1            # one line, not one per second
     obs.fail = False
     gap.tick(recording=True, game_gone=True, in_call=True)
     assert obs.toggles == [("Game", 5, True)]
@@ -369,6 +406,40 @@ def test_gap_page_is_the_town_without_the_not_recording_caption():
     gap = idle_scene.gap_page(page)
     assert "Not recording" in page and "Not recording" not in gap
     assert len(page) - len(gap) == len("Not recording")
+
+
+def test_hidden_gap_source_is_told_to_unload():
+    obs, gap, clock, _ = make_gap([LAYER])
+    obs.input_settings["Nebula Town (between games)"] = {
+        "local_file": "C:/somewhere/gap.html",
+        "shutdown": False,
+        "fps_custom": False,
+    }
+    gap.tick(recording=False, game_gone=True, in_call=False)
+    assert obs.input_settings["Nebula Town (between games)"]["shutdown"] is True
+    assert obs.input_settings["Nebula Town (between games)"]["fps"] == 30
+    assert not obs.inputs
+
+
+def test_idle_page_draws_at_source_size_and_sleeps_when_hidden():
+    with open(idle_scene.bundled_html(), encoding="utf-8") as fh:
+        page = fh.read()
+    assert "const scale=1,w=Math.round(W*scale)" in page
+    assert "obsSourceVisibleChanged" in page
+    assert "devicePixelRatio" in page  # still read, no longer used to oversample
+    assert "fps:30" in page
+    assert "powerPreference:'low-power'" in page
+    assert "shadowMap.enabled=true" in page
+    assert "samples:Math.min(4,gl.getParameter(gl.MAX_SAMPLES))" in page
+    assert "for(int i=0;i<24;i++)" in page
+    assert "Math.min(dt,0.25)" in page
+    assert "exp(-s*.18)" in page
+    assert "T.HalfFloatType:T.UnsignedByteType" in page
+    assert "Math.round(w*.6)" in page
+    assert "softKey(shader);focusMask(shader)" in page
+    assert "key.castShadow=true" in page
+    assert "key.shadow.mapSize.set(2048,2048)" in page
+    assert "requestAnimationFrame" not in page.split("OBS idle scene")[-1]
 
 
 if __name__ == "__main__":
